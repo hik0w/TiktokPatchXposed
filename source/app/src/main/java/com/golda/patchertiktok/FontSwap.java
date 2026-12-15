@@ -141,7 +141,9 @@ final class FontSwap {
         Typeface made;
         try {
             made = Build.VERSION.SDK_INT >= 28 ? Typeface.create(chosen, weight, italic)
-                    : Typeface.create(chosen, (weight >= 600 ? Typeface.BOLD : 0) | (italic ? Typeface.ITALIC : 0));
+                    : Typeface.create(chosen, weight >= 600
+                            ? (italic ? Typeface.BOLD_ITALIC : Typeface.BOLD)
+                            : (italic ? Typeface.ITALIC : Typeface.NORMAL));
         } catch (RuntimeException error) {
             return original;
         }

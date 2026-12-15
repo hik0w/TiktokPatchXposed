@@ -1,6 +1,8 @@
 package com.golda.patchertiktok;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.os.SystemClock;
 
@@ -25,7 +27,7 @@ final class PlaybackQuality {
     static final int BEST = 1;
     static final int SAVER = 2;
 
-    private static volatile boolean metered;
+    private static volatile Boolean metered;
     private static volatile long checkedAt;
 
     private PlaybackQuality() { }
@@ -65,7 +67,8 @@ final class PlaybackQuality {
     private static List<?> choose(List<?> gears) {
         boolean h264 = Prefs.on(Prefs.PREFER_H264);
         boolean sdr = Prefs.on(Prefs.NO_HDR);
-        int mode = (int) Prefs.number(metered() ? Prefs.QUALITY_MOBILE : Prefs.QUALITY_WIFI);
+        Boolean mobile = metered();
+        int mode = mobile == null ? AUTO : (int) Prefs.number(mobile ? Prefs.QUALITY_MOBILE : Prefs.QUALITY_WIFI);
         if (gears.size() < 2 || (!h264 && !sdr && mode == AUTO)) return gears;
         List<Object> kept = new ArrayList<>(gears);
         if (h264) kept = keep(kept, gear -> number(gear, "getCodecType") == 0);
@@ -105,18 +108,24 @@ final class PlaybackQuality {
         return value instanceof Number ? ((Number) value).longValue() : -1;
     }
 
-    /** Mobile data (a metered network), checked at most every few seconds. */
-    private static boolean metered() {
+    /** Unknown network means automatic quality, never an assumption that Wi-Fi is available. */
+    @android.annotation.SuppressLint("MissingPermission") // Runs under the host UID. Check its grant below.
+    private static Boolean metered() {
         long now = SystemClock.elapsedRealtime();
-        if (now - checkedAt < 5_000L) return metered;
-        checkedAt = now;
+        if (checkedAt != 0 && now - checkedAt < 5_000L) return metered;
+        Boolean result = null;
         try {
             Context context = (Context) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
-            ConnectivityManager connectivity = context == null ? null : context.getSystemService(ConnectivityManager.class);
-            metered = connectivity != null && connectivity.isActiveNetworkMetered();
+            if (context != null && context.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE)
+                    == PackageManager.PERMISSION_GRANTED) {
+                ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
+                if (connectivity != null) result = connectivity.isActiveNetworkMetered();
+            }
         } catch (ReflectiveOperationException | RuntimeException error) {
-            metered = false;
+            // Host context or network information unavailable. Keep automatic quality.
         }
-        return metered;
+        metered = result;
+        checkedAt = now;
+        return result;
     }
 }

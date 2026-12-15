@@ -4,6 +4,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -143,7 +144,7 @@ final class MediaDownload {
     static Target target(DownloadFormat.Kind kind, DownloadName.Info info, long now) {
         long place = Prefs.number(Prefs.DOWNLOAD_PLACE);
         String folder = DownloadName.folder(Prefs.text(Prefs.DOWNLOAD_FOLDER), info, now, TimeZone.getDefault());
-        if (place == PLACE_DOWNLOAD) {
+        if (place == PLACE_DOWNLOAD && Build.VERSION.SDK_INT >= 29) {
             return new Target(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
                     Environment.DIRECTORY_DOWNLOADS + "/" + folder);
         }
@@ -152,6 +153,7 @@ final class MediaDownload {
     }
 
     static Uri pending(ContentResolver resolver, Target target, String name, String mime) {
+        if (Build.VERSION.SDK_INT < 29) return null;
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
         values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
@@ -167,6 +169,12 @@ final class MediaDownload {
     }
 
     private static Uri collection(DownloadFormat.Kind kind) {
+        // Settings can still render the path example on Android 8.1 and 9.
+        if (Build.VERSION.SDK_INT < 29) {
+            if (kind == DownloadFormat.Kind.PHOTO) return MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+            if (kind == DownloadFormat.Kind.AUDIO) return MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            return MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+        }
         if (kind == DownloadFormat.Kind.PHOTO) return MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
         if (kind == DownloadFormat.Kind.AUDIO) return MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
         return MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);

@@ -11,6 +11,9 @@ Current version: **4.5.0**. Tested on **TikTok 47.6.3**, **47.5.3**, **47.4.3** 
 **Android 16**. Most features find what they need in TikTok by themselves, so
 they survive TikTok updates.
 
+> This branch contains changes for the next version. Double-tap actions, the new repost controls
+> and the eight individual switches are not included in the published 4.5.0 release.
+
 <details>
 <summary><b>Screenshots</b></summary>
 
@@ -59,9 +62,11 @@ Features marked 🧪 work but are not fully tested. All new features are off by 
   long-press menu. Off everywhere by default; photo posts by music length.
 - **Exact date and time**: on videos, stories, comments and reposts, with seconds if you like.
 - **Exact numbers**: likes, comments, shares, views and profile counts in full.
-- 🧪 **No like on double tap**: double-tapping a video no longer likes it.
+- 🧪 **Double tap** — choose Like, Comments or Do nothing. If you previously disabled likes on
+  double tap, your setting carries over as Do nothing. In Comments mode the module skips the tap
+  when the comments button is unavailable. The heart button still works.
 - 🧪 **Picture-in-picture**: TikTok's own floating video window.
-- **3× speed** in TikTok's own speed menu.
+- **3× speed** has its own switch next to the list of playback speeds.
 - **Screen refresh rate**: hold 60, 90 or 120 Hz; TikTok no longer lowers it to the video's frame rate.
 - **Own speeds** and **remember speed**.
 - **Resume where you left off**, **keep "Clear display"**.
@@ -87,8 +92,13 @@ Features marked 🧪 work but are not fully tested. All new features are off by 
 - **Auto-translate comments**: turns TikTok's translation on for all comments right away.
 - **Copy text only**, **author's country** (a flag next to the video date, in profiles and in comments), **@username of commenters**.
 - **Flag details**: tap the flag to see the account and video region, languages and tagged place.
-- **Comment reposts**; 🧪 **repost your own videos**.
 - 🧪 **Up to 9 photos in a comment**.
+
+### Manage account
+- **Repost with a comment** and 🧪 **repost your own videos**.
+- 🧪 **Block repost on hold** prevents the repost menu from opening when you hold the heart.
+  You can still repost from Share. Suggestions after an ordinary like may still appear.
+- **Remove all reposts** shows a count first. Deletion requires separate confirmation and cannot be undone.
 
 ### Downloads and links
 - **No watermark**, **download any video**, **quality picker** and "Audio only".
@@ -123,7 +133,11 @@ The module doesn't change the account's region or your IP address, so the result
   phone), nothing is sent again. If TikTok rejects a flame, you get a notification.
 
 ### Experiments
-- **Hidden TikTok features**: hold-to-speed-up, audio and photo comments, comments to favorites and more.
+The former switch for extra features is now split into eight settings in their respective sections.
+They cover press-and-hold gestures, favorites, media comments, comment sorting and reactions, chat
+archive, background playback, TikTok auto scroll and the date in the feed. Upgrades and imports
+from older backups carry over the previous choice and preserve explicit values for the new settings.
+
 - 🧪 **No forced login**, 🧪 **no hashtag limit**, 🧪 **camera extras** (teleprompter, green screen).
 
 ### Settings screen
@@ -156,7 +170,14 @@ Building needs Java 17 and Android SDK 36.
 
 ```shell
 cd source
-./gradlew testDebugUnitTest assembleRelease
+./gradlew testDebugUnitTest testReleaseUnitTest lintRelease assembleRelease
+```
+
+To test the settings screens on Android API 27, 35 and 36, switch to JDK 21 and run the following
+command from `source`. Robolectric uses synthetic data and runs without a phone.
+
+```shell
+./gradlew -PsettingsUiTests=true :app:testDebugUnitTest --tests "*UiTest"
 ```
 
 The APK appears in `source/app/build/outputs/apk/release/`.

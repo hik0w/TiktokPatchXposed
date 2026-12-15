@@ -2,6 +2,9 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+// Opt in to the Android UI suite without loading emulator images for ordinary builds.
+val settingsUiTests = providers.gradleProperty("settingsUiTests").orNull == "true"
+
 android {
     namespace = "com.golda.patchertiktok"
     compileSdk = 36
@@ -32,6 +35,10 @@ android {
             )
         }
     }
+    if (settingsUiTests) {
+        sourceSets.getByName("testDebug").java.srcDir("src/settingsUiTest/java")
+        testOptions.unitTests.isIncludeAndroidResources = true
+    }
     packaging {
         // META-INF/xposed/* is the modern module descriptor and must stay in the APK.
         resources.excludes += listOf("META-INF/*", "META-INF/androidx/**", "META-INF/com/**", "kotlin/**", "**.properties")
@@ -48,6 +55,16 @@ android {
 
 dependencies {
     testImplementation(libs.junit)
+    testImplementation(libs.json)
+    if (settingsUiTests) testImplementation(libs.robolectric)
     compileOnly(libs.libxposed.api)
     compileOnly(files("libs/xposed-api-82.jar"))
+}
+
+if (settingsUiTests) {
+    tasks.withType<Test>().configureEach {
+        systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        systemProperty("maven.repo.local", File(gradle.gradleUserHomeDir, "robolectric"))
+        maxHeapSize = "1536m"
+    }
 }

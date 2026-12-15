@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable;
 
 /** Small stroke icons drawn in code, sized on a 24-unit grid like TikTok's icons. */
 final class Glyph extends Drawable {
-    enum Kind { BACK, CHEVRON, CHECK, SEARCH, FEED, PLAY, PALETTE, DOWNLOAD, COMMENT, GLOBE, GHOST, FLAME, INFO, NOTE, IMAGE, SCROLL, FLASK, TEXT }
+    enum Kind { BACK, CHEVRON, CHECK, SEARCH, FEED, PLAY, PALETTE, DOWNLOAD, COMMENT, GLOBE, GHOST, FLAME, ACCOUNT, INFO, NOTE, IMAGE, SCROLL, FLASK, TEXT }
 
     private final Kind kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -180,6 +180,14 @@ final class Glyph extends Drawable {
                 path.cubicTo(14f, 10.5f, 15f, 9.5f, 15.5f, 8f);
                 path.cubicTo(18f, 10.5f, 19f, 13f, 18.5f, 15.5f);
                 path.cubicTo(18f, 19f, 15.5f, 21f, 12f, 21f);
+                path.close();
+                break;
+            case ACCOUNT:
+                paint.setStrokeWidth(1.9f);
+                path.addCircle(12f, 7.3f, 4.1f, Path.Direction.CW);
+                path.moveTo(3.8f, 20.7f);
+                path.cubicTo(3.8f, 16.4f, 7.4f, 14f, 12f, 14f);
+                path.cubicTo(16.6f, 14f, 20.2f, 16.4f, 20.2f, 20.7f);
                 path.close();
                 break;
             case INFO:

@@ -40,7 +40,18 @@ final class Prefs {
     static final String SAVE_ALL_PHOTOS = "save_all_photos";
     static final String COMMENT_REPOSTS = "comment_reposts";
     static final String NEW_PROFILE = "new_profile";
+    /** Read only when upgrading an existing installation or importing an old backup. */
     static final String EXTRA_FEATURES = "extra_features";
+    static final String EXTRA_GESTURES = "extra_gestures";
+    static final String EXTRA_FAVORITES = "extra_favorites";
+    static final String EXTRA_COMMENT_MEDIA = "extra_comment_media";
+    static final String EXTRA_COMMENT_TOOLS = "extra_comment_tools";
+    static final String EXTRA_CHAT_ARCHIVE = "extra_chat_archive";
+    static final String EXTRA_BACKGROUND_PLAY = "extra_background_play";
+    static final String EXTRA_AUTO_SCROLL = "extra_auto_scroll";
+    static final String EXTRA_FEED_DATE = "extra_feed_date";
+    static final String[] EXTRA_GROUPS = {EXTRA_GESTURES, EXTRA_FAVORITES, EXTRA_COMMENT_MEDIA,
+            EXTRA_COMMENT_TOOLS, EXTRA_CHAT_ARCHIVE, EXTRA_BACKGROUND_PLAY, EXTRA_AUTO_SCROLL, EXTRA_FEED_DATE};
     static final String CLEAN_LINKS = "clean_links";
     static final String REGION = "region";
     /** With a region selected: keep recommendations in the user's language instead of the country's. */
@@ -68,7 +79,9 @@ final class Prefs {
     /** Leave videos already watched out of For You when TikTok sends them again. */
     static final String HIDE_SEEN = "hide_seen_videos";
     static final String KEEP_UNSENT = "keep_unsent_messages";
+    /** Replaced by DOUBLE_TAP_ACTION. Keep the key for existing installations and backups. */
     static final String NO_DOUBLE_TAP_LIKE = "no_double_tap_like";
+    static final String DOUBLE_TAP_ACTION = "double_tap_action";
     static final String ACCOUNT_DATE = "account_created_date";
     /** A REC button in LIVE rooms. Idea and first version by RSR1337 (PR #16). */
     static final String LIVE_RECORD = "live_record";
@@ -139,6 +152,7 @@ final class Prefs {
     /** Play videos TikTok muted over a copyright claim, while their audio is still delivered. */
     static final String UNMUTE = "unmute_copyright";
     static final String SELF_REPOST = "self_repost";
+    static final String BLOCK_HOLD_REPOST = "block_hold_repost";
     /** Replace TikTok's interface font: {@link #FONT_SOURCE} is "system" or "file" (a copy in TikTok's files). */
     static final String FONT = "custom_font";
     static final String FONT_SOURCE = "custom_font_source";
@@ -175,7 +189,10 @@ final class Prefs {
     static final String DEFAULT_REGION = "de";
 
     /** Keys whose hooks only take effect when TikTok starts. */
-    static final String[] RESTART_KEYS = {COMMENT_REPOSTS, NEW_PROFILE, EXTRA_FEATURES, REGION, REGION_LANGUAGE, FEED_REGION_OWN, ADS, HIDE_INBOX_STORIES, HIDE_INBOX_SUGGESTED, COMMENT_NO_LIMIT, CLASSIC_EMOJI, OFFLINE_MORE, ACCENT, AMOLED, SPOOF_ANDROID_ID, SELF_REPOST, FONT,
+    static final String[] RESTART_KEYS = {COMMENT_REPOSTS, BLOCK_HOLD_REPOST, NEW_PROFILE, EXTRA_GESTURES, EXTRA_FAVORITES,
+            EXTRA_COMMENT_MEDIA, EXTRA_COMMENT_TOOLS, EXTRA_CHAT_ARCHIVE, EXTRA_BACKGROUND_PLAY,
+            EXTRA_AUTO_SCROLL, EXTRA_FEED_DATE, REGION, REGION_LANGUAGE, FEED_REGION_OWN, ADS, HIDE_INBOX_STORIES,
+            HIDE_INBOX_SUGGESTED, COMMENT_NO_LIMIT, CLASSIC_EMOJI, OFFLINE_MORE, ACCENT, AMOLED, SPOOF_ANDROID_ID, SELF_REPOST, FONT,
             COMMENT_PHOTOS, NO_HASHTAG_LIMIT, SPEED_3X, CAMERA_EXTRAS, PIP_FEED, HIDE_PASSKEY, NO_MOTION_SENSORS, NO_TRACKERS, UPLOAD_ORIGINAL};
 
     private static final Map<String, Boolean> DEFAULTS = new ConcurrentHashMap<>();
@@ -205,7 +222,7 @@ final class Prefs {
         DEFAULTS.put(SAVE_ALL_PHOTOS, false);
         DEFAULTS.put(COMMENT_REPOSTS, true);
         DEFAULTS.put(NEW_PROFILE, true);
-        DEFAULTS.put(EXTRA_FEATURES, true);
+        for (String key : EXTRA_GROUPS) DEFAULTS.put(key, true);
         DEFAULTS.put(CLEAN_LINKS, true);
         DEFAULTS.put(REGION_LANGUAGE, true);
         DEFAULTS.put(FEED_REGION_OWN, false);
@@ -221,7 +238,7 @@ final class Prefs {
         DEFAULTS.put(OLD_VIDEOS, false);
         DEFAULTS.put(HIDE_SEEN, false);
         DEFAULTS.put(KEEP_UNSENT, false);
-        DEFAULTS.put(NO_DOUBLE_TAP_LIKE, false);
+        TEXTS.put(DOUBLE_TAP_ACTION, "like");
         DEFAULTS.put(ACCOUNT_DATE, false);
         DEFAULTS.put(LIVE_RECORD, false);
         DEFAULTS.put(PROMO, true);
@@ -270,6 +287,7 @@ final class Prefs {
         DEFAULTS.put(SPOOF_ANDROID_ID, false);
         DEFAULTS.put(UNMUTE, false);
         DEFAULTS.put(SELF_REPOST, false);
+        DEFAULTS.put(BLOCK_HOLD_REPOST, false);
         DEFAULTS.put(FONT, false);
         DEFAULTS.put(STORY_DOWNLOAD, false);
         DEFAULTS.put(AVATAR_DOWNLOAD, false);
@@ -296,7 +314,9 @@ final class Prefs {
     }
 
     private static void read(SharedPreferences loaded) {
+        SettingsMigration.upgrade(loaded);
         for (String key : DEFAULTS.keySet()) FLAGS.put(key, loaded.getBoolean(key, DEFAULTS.get(key)));
+        TEXTS.put(DOUBLE_TAP_ACTION, SettingsMigration.readAction(loaded));
         // Saved right away: otherwise a later change of the story switch would move this one too.
         if (!loaded.contains(GHOST_HIGHLIGHTS)) {
             FLAGS.put(GHOST_HIGHLIGHTS, FLAGS.get(GHOST_STORIES));
@@ -321,7 +341,7 @@ final class Prefs {
     }
 
     /** Text strings, numbers and the region, besides the switches in {@link #DEFAULTS}. */
-    private static final String[] TEXT_KEYS = {REGION, FILTER_WORDS, FILTER_AUTHORS, FILTER_COUNTRIES, SPEEDS, TRANSLATE_EXCLUDE,
+    private static final String[] TEXT_KEYS = {REGION, FILTER_WORDS, FILTER_AUTHORS, FILTER_COUNTRIES, SPEEDS, DOUBLE_TAP_ACTION, TRANSLATE_EXCLUDE,
             STREAK_STICKER, STREAK_STICKER_TITLE, STREAK_STICKER_URL, STREAK_EXCLUDED, FEED_REGION, DOWNLOAD_NAME, DOWNLOAD_FOLDER};
     private static final String[] LONG_KEYS = {FILTER_MIN_LIKES, FILTER_MIN_VIEWS, ACCENT_COLOR, OVERLAY_OPACITY, REFRESH_RATE, HD_BITRATE, STREAK_TIME, QUALITY_WIFI, QUALITY_MOBILE, DOWNLOAD_PLACE};
 
@@ -347,29 +367,58 @@ final class Prefs {
         }
     }
 
-    /** Applies a backup from {@link #export()}; unknown keys are ignored. False if it is not one. */
+    /** Applies a backup from {@link #export()}. Unknown keys are ignored. */
     static synchronized boolean importJson(String text) {
         SharedPreferences current = preferences;
-        if (current == null || text == null) return false;
-        org.json.JSONObject json;
-        try {
-            json = new org.json.JSONObject(text.trim());
-        } catch (org.json.JSONException error) {
-            return false;
-        }
-        if (!"TiktokPatchXposed".equals(json.optString("module"))) return false;
+        if (current == null) return false;
+        org.json.JSONObject json = SettingsMigration.backup(text);
+        if (json == null) return false;
+        // An editor is private until commit. Never commit a partial or incorrectly typed backup.
         SharedPreferences.Editor editor = current.edit();
-        for (String key : DEFAULTS.keySet()) if (json.has(key)) editor.putBoolean(key, json.optBoolean(key));
-        // Backups from before 4.4.3: the story switch covered highlights.
-        if (json.has(GHOST_STORIES) && !json.has(GHOST_HIGHLIGHTS)) editor.putBoolean(GHOST_HIGHLIGHTS, json.optBoolean(GHOST_STORIES));
-        for (String key : TEXT_KEYS) if (json.has(key)) editor.putString(key, json.optString(key));
-        for (String key : LONG_KEYS) if (json.has(key)) editor.putLong(key, json.optLong(key));
-        if (json.has(OLD_VIDEO_DAYS)) editor.putInt(OLD_VIDEO_DAYS, Math.max(1, json.optInt(OLD_VIDEO_DAYS)));
-        if (json.has(OLD_VIDEO_HOURS)) editor.putInt(OLD_VIDEO_HOURS, Math.max(0, json.optInt(OLD_VIDEO_HOURS)));
-        editor.commit();
+        boolean recognized = false;
+        for (String key : DEFAULTS.keySet()) {
+            if (!json.has(key)) continue;
+            Object value = json.opt(key);
+            if (!(value instanceof Boolean)) return false;
+            editor.putBoolean(key, (Boolean) value);
+            recognized = true;
+        }
+        for (String key : TEXT_KEYS) {
+            if (!json.has(key)) continue;
+            Object value = json.opt(key);
+            if (!(value instanceof String)) return false;
+            String textValue = (String) value;
+            if (REGION.equals(key) || FEED_REGION.equals(key)) {
+                String code = textValue.trim();
+                textValue = Regions.normalize(code);
+                // Empty means off. An unknown code must not silently turn an existing region off.
+                if (!code.isEmpty() && textValue.isEmpty()) return false;
+            }
+            editor.putString(key, textValue);
+            recognized = true;
+        }
+        for (String key : LONG_KEYS) {
+            if (!json.has(key)) continue;
+            Object value = json.opt(key);
+            if (!(value instanceof Integer || value instanceof Long) || ((Number) value).longValue() < 0) return false;
+            editor.putLong(key, ((Number) value).longValue());
+            recognized = true;
+        }
+        for (String key : new String[]{OLD_VIDEO_DAYS, OLD_VIDEO_HOURS}) {
+            if (!json.has(key)) continue;
+            Object value = json.opt(key);
+            if (!(value instanceof Integer || value instanceof Long)) return false;
+            long number = ((Number) value).longValue();
+            if (number < (OLD_VIDEO_DAYS.equals(key) ? 1 : 0) || number > Integer.MAX_VALUE) return false;
+            editor.putInt(key, (int) number);
+            recognized = true;
+        }
+        if (!recognized) return false;
+        boolean saved = editor.commit();
+        // Android may have updated its in-memory copy even if writing to disk failed.
         read(current);
         notifyChanged();
-        return true;
+        return saved;
     }
 
     /** True when a setting that is applied only at startup differs from the running process. */
@@ -387,6 +436,8 @@ final class Prefs {
     }
 
     static void set(String key, boolean value) {
+        // A retired switch or a text choice must never become a boolean in the live settings.
+        if (EXTRA_FEATURES.equals(key) || NO_DOUBLE_TAP_LIKE.equals(key) || DOUBLE_TAP_ACTION.equals(key)) return;
         FLAGS.put(key, value);
         SharedPreferences current = preferences;
         if (current != null) current.edit().putBoolean(key, value).apply();
@@ -440,6 +491,7 @@ final class Prefs {
         for (String key : DEFAULTS.keySet()) editor.remove(key);
         for (String key : TEXT_KEYS) editor.remove(key);
         for (String key : LONG_KEYS) editor.remove(key);
+        editor.remove(EXTRA_FEATURES).remove(NO_DOUBLE_TAP_LIKE);
         editor.remove(OLD_VIDEO_DAYS).remove(OLD_VIDEO_HOURS).remove(FONT_SOURCE).remove(FONT_FILE);
         editor.commit();
         read(current);
@@ -457,7 +509,12 @@ final class Prefs {
         return value == null ? "" : value;
     }
 
+    static String doubleTapAction() { return text(DOUBLE_TAP_ACTION); }
+
+    static void setDoubleTapAction(String action) { setText(DOUBLE_TAP_ACTION, action); }
+
     static void setText(String key, String value) {
+        if (DOUBLE_TAP_ACTION.equals(key) && !SettingsMigration.validAction(value)) return;
         TEXTS.put(key, value == null ? "" : value);
         SharedPreferences current = preferences;
         if (current != null) current.edit().putString(key, text(key)).apply();

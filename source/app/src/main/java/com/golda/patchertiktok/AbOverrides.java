@@ -105,25 +105,31 @@ final class AbOverrides {
             VALUES.put("camera_teleprompter_mode", 1);
             VALUES.put("video_capture_green_screen_standalone", true);
         }
-        if (Prefs.on(Prefs.EXTRA_FEATURES)) {
+        if (Prefs.on(Prefs.EXTRA_GESTURES)) {
             VALUES.put("long_press_speed_up_enable", true);
             VALUES.put("long_press_speed_up_lock", 120);
             VALUES.put("long_press_quick_comment", 1);
             VALUES.put("feed_long_press_panel_support_all_type", true);
+        }
+        if (Prefs.on(Prefs.EXTRA_FAVORITES)) {
             VALUES.put("add_comments_to_favorites", 3);
             VALUES.put("enable_favorite_long_click", 2);
+        }
+        if (Prefs.on(Prefs.EXTRA_COMMENT_MEDIA)) {
             VALUES.put("audio_comment_publish", 1);
             VALUES.put("comment_enable_live_photo", 1);
             VALUES.put("comment_by_shooting", 1);
+        }
+        if (Prefs.on(Prefs.EXTRA_COMMENT_TOOLS)) {
             // The sort menu's full set of choices is gated on exactly 2.
             VALUES.put("comment_sort_opt_style", 2);
             VALUES.put("comment_hate_opt", 1);
             VALUES.put("tt_comment_hate_animation_opt", 2);
-            VALUES.put("inbox_bb_archive_enable", 1);
-            VALUES.put("background_play_enable", 1);
-            VALUES.put("fyp_auto_scroll", 1);
-            VALUES.put("feed_title_timestamp_trial", "v3");
         }
+        if (Prefs.on(Prefs.EXTRA_CHAT_ARCHIVE)) VALUES.put("inbox_bb_archive_enable", 1);
+        if (Prefs.on(Prefs.EXTRA_BACKGROUND_PLAY)) VALUES.put("background_play_enable", 1);
+        if (Prefs.on(Prefs.EXTRA_AUTO_SCROLL)) VALUES.put("fyp_auto_scroll", 1);
+        if (Prefs.on(Prefs.EXTRA_FEED_DATE)) VALUES.put("feed_title_timestamp_trial", "v3");
     }
 
     private static int hookGetters(Class<?> type) {
