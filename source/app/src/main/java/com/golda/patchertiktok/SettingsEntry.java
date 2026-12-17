@@ -5,7 +5,6 @@ import android.app.Application;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.SystemClock;
 
@@ -83,17 +82,27 @@ final class SettingsEntry {
         }
     }
 
-    static void open(Context context) {
+    static boolean openFromProfile(android.view.View row) {
+        if (row == null || !row.isAttachedToWindow() || !row.isShown()) return false;
+        return open(row.getContext());
+    }
+
+    static boolean open(Context context) {
         long now = SystemClock.uptimeMillis();
-        if (now - lastOpen < 600) return;
-        lastOpen = now;
+        if (lastOpen != 0 && now - lastOpen < 600) return false;
         Context host = Views.activity(context);
         if (host == null) host = resumed.get();
         if (host == null) host = context;
-        if (host == null) return;
-        boolean dark = (host.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-        host.startActivity(ModSettingsActivity.intent(host, dark));
+        if (host == null) return false;
+        long previous = lastOpen;
+        lastOpen = now;
+        try {
+            SettingsTransition.open(host);
+            return true;
+        } catch (RuntimeException failed) {
+            lastOpen = previous;
+            throw failed;
+        }
     }
 
     // ---- row ---------------------------------------------------------------------------
@@ -295,6 +304,9 @@ final class SettingsEntry {
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityResumed(Activity activity) {
                 resumed = new WeakReference<>(activity);
+                if (!(activity instanceof ModSettingsActivity)) {
+                    I18n.use(activity.getResources().getConfiguration().getLocales().get(0));
+                }
                 // TikTok's splash activity finishes immediately, so open from the next real screen.
                 if (openPending && !activity.isFinishing() && !(activity instanceof ModSettingsActivity)) {
                     openPending = false;

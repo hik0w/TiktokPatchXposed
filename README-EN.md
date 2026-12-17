@@ -11,11 +11,11 @@ Current version: **4.5.0**. Tested on **TikTok 47.6.3**, **47.5.3**, **47.4.3** 
 **Android 16**. Most features find what they need in TikTok by themselves, so
 they survive TikTok updates.
 
-> This branch contains changes for the next version. Double-tap actions, the new repost controls
-> and the eight individual switches are not included in the published 4.5.0 release.
+> **4.6.0** is in development on `main`. We tested the settings menu and the For You filter
+> on TikTok **48.2.4** with Android 16 using a preview build. No official 4.6.0 APK is available yet.
 
 <details>
-<summary><b>Screenshots</b></summary>
+<summary><b>Screenshots from 4.5.0</b></summary>
 
 <p align="center">
   <img src="docs/media/main-en.png" width="250" alt="The module's main settings screen">
@@ -38,17 +38,28 @@ they survive TikTok updates.
 2. Enable the module in LSPosed and tick TikTok.
 3. Force-stop TikTok and open it again.
 
-**Settings:** TikTok → Profile → ☰ → Settings and privacy → **TiktokPatchXposed** (the first row).
-The screen is translated into 13 languages (Arabic and Chinese included) and follows TikTok's language. When a setting needs a
-restart, a "Restart" button appears at the bottom. To update, install the new APK over the old
-one; settings are kept.
+### Where to find settings
 
-Features marked 🧪 work but are not fully tested. All new features are off by default.
+- **4.5.0** — Profile → ☰ → Settings and privacy → TiktokPatchXposed.
+- **4.6.0 in development** — Profile → ☰ → Mod settings.
+
+Settings follow TikTok’s language and are available in 13 languages. A Restart button appears
+when needed. Before moving from 4.5.0, export a JSON backup under More. The new version uses
+a different signing certificate. Enable only one version of the module for TikTok in LSPosed.
+
+Features marked 🧪 have limited testing.
 
 <details>
-<summary><b>All features</b></summary>
+<summary><b>Features on main, including changes for 4.6.0</b></summary>
 
 ### Feed
+- **For You → Language filter**. Pick one or more **Video languages**, or choose **Same as TikTok**
+  to follow the app language. This filter applies only to For You.
+- The module checks the languages of original captions, on-screen text and photo post titles.
+  A match with any selected language is enough. If those signals are missing, it checks the
+  description. Posts with no known language stay in the feed. The SIM country has no effect.
+  Countries you block manually in your own filter still apply separately.
+- **Hide photo posts** keeps one post if a batch contains only photos.
 - **No ads**: in the feed, at startup, inside videos and in other video lists.
 - **Hide LIVE**: streams in the feed and the LIVE button.
 - **Hide "People you may know"**: videos and whole cards with people from your contacts.
@@ -58,6 +69,8 @@ Features marked 🧪 work but are not fully tested. All new features are off by 
 - **Own filter**: by words, hashtags, authors, countries, minimum likes and views.
 
 ### Playback
+- **About this video** — hold the date in the feed to see video details and counts. Tap a row to copy its value.
+- **Speed while holding** — choose a speed from 1.25× to 3× when you hold the edge of a video. The default is 2×.
 - **Auto-scroll everywhere**: in search, following and chats; profiles and liked videos have their own switch in the
   long-press menu. Off everywhere by default; photo posts by music length.
 - **Exact date and time**: on videos, stories, comments and reposts, with seconds if you like.
@@ -76,6 +89,8 @@ Features marked 🧪 work but are not fully tested. All new features are off by 
   **no HDR**, 🧪 **photos in the best quality** (up to 8 MP).
 
 ### Interface
+- **Navigation** — dim TikTok’s top and bottom bars independently. Two more switches hide
+  the Friends tab and the + button. Android’s system bars stay unchanged.
 - **Own accent color**: a palette or HEX; recolors TikTok's red in buttons, icons, likes and your name.
 - **Own font**: the system font or any `.ttf` / `.otf` from your phone instead of TikTok Sans.
 - **AMOLED theme**: pure black, turns TikTok's dark theme on by itself.
@@ -102,7 +117,9 @@ Features marked 🧪 work but are not fully tested. All new features are off by 
 
 ### Downloads and links
 - **No watermark**, **download any video**, **quality picker** and "Audio only".
-- **All photos from a carousel**, **stickers and photos from comments**, **stickers from chats**.
+- **Photo posts** — save every photo or select individual ones. Files keep their original order and numbering.
+- **Stickers and photos from comments**, **stickers from chats**.
+- **Text and links in comments** — press and hold a comment to select text or open a link.
 - **Save stories and highlights** (hold a story) and **profile photos** (hold the enlarged photo).
 - 🧪 **Record LIVEs**: a REC button in a LIVE records it in the quality you pick to Movies/TikTok (MP4), or copies the stream link. Android 10+.
 - **Save location and names**: where files go (by type, Download or DCIM) and a name template with author, date and quality.
@@ -120,7 +137,9 @@ Features marked 🧪 work but are not fully tested. All new features are off by 
 
 ### Region
 - **Country**: SIM, carrier and time zone of about 190 countries (Germany by default).
-- **Recommendations in my language**.
+- **Preferred languages** — when region spoofing is on, ask TikTok for videos in the languages
+  selected under Feed. If the language filter is off, the request uses the app language.
+  The filter itself also works with region spoofing off.
 - 🧪 **Own recommendation region**: the SIM stays in the chosen country while the feed comes from another one.
 
 The module doesn't change the account's region or your IP address, so the result isn't guaranteed.
@@ -141,10 +160,14 @@ from older backups carry over the previous choice and preserve explicit values f
 - 🧪 **No forced login**, 🧪 **no hashtag limit**, 🧪 **camera extras** (teleprompter, green screen).
 
 ### Settings screen
-A "Main" tab with the features people use most, and "All" with the full list. Search across settings, how many features are on in each section, "Feature status" (what was found in your
-TikTok version, and why something was not). Under "More": export and import of settings as a `.json` file,
-reset all settings and a **bug report** (log, crashes, device; attach it to an issue). If TikTok closes right
-after starting three times in a row, the module runs one launch in **safe mode** so the report can be saved.
+Search for a setting by name. Tap a switch or drag it sideways. In the A/B flag editor,
+you can search, mark favorites and view changed flags. Open a row to see its key and values.
+
+Under More you can export settings as JSON, review changes before importing and reset settings.
+You can undo the last import until you leave settings. Edits made after the import are preserved.
+Feature status shows which features are available in your TikTok version. If TikTok closes
+immediately after startup three times in a row, the module enters **safe mode** for the next launch.
+Check the contents of any bug report before sharing it.
 </details>
 
 <details>
@@ -177,10 +200,11 @@ To test the settings screens on Android API 27, 35 and 36, switch to JDK 21 and 
 command from `source`. Robolectric uses synthetic data and runs without a phone.
 
 ```shell
-./gradlew -PsettingsUiTests=true :app:testDebugUnitTest --tests "*UiTest"
+./gradlew -PsettingsUiTests=true :app:testReleaseUnitTest --tests "*UiTest"
 ```
 
-The APK appears in `source/app/build/outputs/apk/release/`.
+The build produces `source/app/build/outputs/apk/release/app-release-unsigned.apk`.
+Sign this APK before installing it.
 </details>
 
 ## Disclaimer

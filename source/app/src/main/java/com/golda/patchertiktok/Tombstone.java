@@ -352,13 +352,17 @@ final class Tombstone {
 
     // ---- Android 11: text --------------------------------------------------------------------
 
+    static boolean isText(byte[] data, int length) {
+        String head = new String(data, 0, Math.min(length, 64), StandardCharsets.US_ASCII);
+        return head.startsWith("*** ***") || head.startsWith("Build fingerprint");
+    }
+
     /**
      * A text tombstone starts with the crashing thread; its signal, abort and backtrace lines come
      * before the first other thread ("--- --- ---").
      */
     private static String text(byte[] data, int length) {
-        String head = new String(data, 0, Math.min(length, 64), StandardCharsets.US_ASCII);
-        if (!head.startsWith("*** ***") && !head.startsWith("Build fingerprint")) return null;
+        if (!isText(data, length)) return null;
         String all = new String(data, 0, length, StandardCharsets.UTF_8);
         StringBuilder out = new StringBuilder();
         int frames = 0;

@@ -83,7 +83,8 @@ final class ChatMenu {
             if (method.getParameterTypes().length != 1 || method.getReturnType() != void.class || method.isBridge()) continue;
             Hooks.hook(method, new Hooks.Hook() {
                 @Override protected void after(Hooks.Call param) {
-                    if (Prefs.on(Prefs.CHAT_STICKER) || Prefs.on(Prefs.GHOST_READ)) pressed(param.args[0]);
+                    if (Prefs.on(Prefs.CHAT_STICKER) || Prefs.on(Prefs.GHOST_READ) || Prefs.on(Prefs.MESSAGE_LINKS))
+                        pressed(param.args[0]);
                 }
             });
             menus++;
@@ -103,7 +104,7 @@ final class ChatMenu {
                 Object value = field.get(payload);
                 if (value instanceof View && bubble == null) bubble = (View) value;
                 if (value instanceof List && actions == null) actions = (List<?>) value;
-                Object id = value == null ? null : Reflect.call(value, "getConversationId");
+                Object id = !Prefs.on(Prefs.GHOST_READ) || value == null ? null : Reflect.call(value, "getConversationId");
                 if (id instanceof String && chat == null) chat = (String) id;
             } catch (Throwable ignored) {
                 // Next field.
@@ -113,7 +114,16 @@ final class ChatMenu {
         List<Row> rows = new ArrayList<>();
         List<DownloadModels.Item> sticker = Prefs.on(Prefs.CHAT_STICKER) ? sticker(bubble) : Collections.emptyList();
         Activity activity = Views.activity(bubble.getContext());
-        if (activity == null) return;
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        TextActions.Message message = TextActions.message(bubble);
+        if (message != null) {
+            rows.add(new Row(I18n.get(I18n.S.MESSAGE_LINKS), Glyph.Kind.GLOBE, () -> {
+                if (!message.current()) return;
+                activity.getWindow().getDecorView().post(Safe.run("message links", () -> {
+                    if (message.current()) message.choice.show(activity);
+                }));
+            }));
+        }
         if (!sticker.isEmpty()) {
             rows.add(new Row(I18n.get(I18n.S.CM_SAVE_STICKER), Glyph.Kind.DOWNLOAD,
                     () -> DownloadsPlus.save(activity, "chat_sticker_" + System.currentTimeMillis(), sticker)));
@@ -237,8 +247,12 @@ final class ChatMenu {
             LinearLayout row = new LinearLayout(holder.getContext());
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            ImageView icon = new ImageView(holder.getContext());
-            icon.setImageDrawable(new Glyph(item.icon, label.getCurrentTextColor(), size));
+            ImageView icon = item.icon == Glyph.Kind.GLOBE
+                    ? HostIcons.create(holder.getContext(), "link_fill", size, label.getCurrentTextColor()) : null;
+            if (icon == null) {
+                icon = new ImageView(holder.getContext());
+                icon.setImageDrawable(new Glyph(item.icon, label.getCurrentTextColor(), size));
+            }
             LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(size, size);
             iconParams.leftMargin = iconLeft;
             iconParams.rightMargin = Math.max(0, labelX - iconLeft - size);
@@ -249,6 +263,7 @@ final class ChatMenu {
             title.setTextSize(TypedValue.COMPLEX_UNIT_PX, label.getTextSize());
             title.setTypeface(label.getTypeface());
             title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             title.setPadding(label.getTotalPaddingLeft(), 0, 0, 0);
             row.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
             if (hasRipple) row.setBackgroundResource(ripple.resourceId);

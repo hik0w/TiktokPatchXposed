@@ -25,6 +25,19 @@ final class AppRestart {
     private AppRestart() { }
 
     static void restart(Activity activity) {
+        if (!launch(activity, () -> {
+            SafeMode.plannedRestart();
+            AbLab.plannedRestart();
+            Process.killProcess(Process.myPid());
+            System.exit(0);
+        })) {
+            android.widget.Toast.makeText(activity, I18n.get(I18n.S.MANUAL_RESTART),
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Never stop a running app if the restart activity could not be opened. */
+    static boolean launch(Activity activity, Runnable exit) {
         Intent trampoline = new Intent().setClassName(activity.getPackageName(), HOST)
                 .putExtra(EXTRA, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
@@ -32,11 +45,9 @@ final class AppRestart {
             activity.startActivity(trampoline);
         } catch (RuntimeException error) {
             RuntimeLog.log("restart trampoline unavailable: " + error.getClass().getSimpleName());
+            return false;
         }
-        activity.getWindow().getDecorView().postDelayed(() -> {
-            Process.killProcess(Process.myPid());
-            System.exit(0);
-        }, 150);
+        return new Handler(Looper.getMainLooper()).postDelayed(exit, 150);
     }
 
     /** Runs in TikTok's ":safemode" process. */
@@ -68,9 +79,11 @@ final class AppRestart {
 
         private boolean mainProcessAlive() {
             ActivityManager manager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-            if (manager == null || manager.getRunningAppProcesses() == null) return false;
-            for (ActivityManager.RunningAppProcessInfo info : manager.getRunningAppProcesses()) {
-                if (getPackageName().equals(info.processName)) return true;
+            java.util.List<ActivityManager.RunningAppProcessInfo> running =
+                    manager == null ? null : manager.getRunningAppProcesses();
+            if (running == null) return false;
+            for (ActivityManager.RunningAppProcessInfo info : running) {
+                if (info != null && getPackageName().equals(info.processName)) return true;
             }
             return false;
         }

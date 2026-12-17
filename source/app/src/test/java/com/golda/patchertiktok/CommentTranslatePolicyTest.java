@@ -8,10 +8,55 @@ import java.util.HashSet;
 import static org.junit.Assert.*;
 
 public class CommentTranslatePolicyTest {
+    @Test public void changingOneLanguageKeepsUnrelatedManualInputAndLegacyAliases() {
+        String original = "pt-BR، ENG;xx  en_US, iw, ru--RU";
+        assertEquals(original, CommentTranslatePolicy.withSelection(original, "en", true));
+        assertEquals(original, CommentTranslatePolicy.withSelection(original, "he", true));
+        assertEquals(original, CommentTranslatePolicy.withSelection(original, "zz", true));
+        assertEquals(original, CommentTranslatePolicy.withSelection(original, "fr", false));
+        assertEquals("pt-BR, xx, iw, ru--RU", CommentTranslatePolicy.withSelection(original, "en", false));
+        assertEquals(original + ", uk", CommentTranslatePolicy.withSelection(original, "uk-UA", true));
+        assertEquals("id", CommentTranslatePolicy.withSelection(null, "in", true));
+        assertEquals("", CommentTranslatePolicy.withSelection("in, id_ID", "id", false));
+        assertEquals("de", CommentTranslatePolicy.withSelection(" , ; ", "de", true));
+    }
+
+    @Test public void globalSwitchDoesNotBypassPerLanguageExclusions() {
+        assertTrue(CommentTranslatePolicy.canUseNativeSwitch(true, CommentTranslatePolicy.exclusions("")));
+        assertFalse(CommentTranslatePolicy.canUseNativeSwitch(false, CommentTranslatePolicy.exclusions("")));
+        assertFalse(CommentTranslatePolicy.canUseNativeSwitch(true, CommentTranslatePolicy.exclusions("en,uk")));
+        assertFalse(CommentTranslatePolicy.eligible("en-US", "ru", CommentTranslatePolicy.exclusions("eng")));
+        assertTrue(CommentTranslatePolicy.eligible("fr-FR", "ru", CommentTranslatePolicy.exclusions("eng")));
+    }
+
+    @Test public void showsRecognizedLanguagesAndReportsTyposInTheSameInput() {
+        String input = " EN, uk-UA؛ en-US，xx ru--RU  xx ";
+        assertEquals("xx, ru--RU", CommentTranslatePolicy.invalidCodes(input));
+        assertEquals("English · Ukrainian", CommentTranslatePolicy.languageNames(input, java.util.Locale.ENGLISH));
+        assertEquals("английский · украинский", CommentTranslatePolicy.languageNames(input,
+                java.util.Locale.forLanguageTag("ru-RU")));
+        assertEquals("", CommentTranslatePolicy.invalidCodes("  en uk，rus،deu  "));
+        assertEquals("", CommentTranslatePolicy.languageNames(null, java.util.Locale.ENGLISH));
+        assertEquals("", CommentTranslatePolicy.invalidCodes(null));
+        assertEquals("", CommentTranslatePolicy.language("en" + "-abcd".repeat(1000)));
+    }
+
     @Test public void parsesLanguageTagsAliasesAndIsoThreeLetterCodes() {
         assertEquals(new HashSet<>(Arrays.asList("en", "uk", "pt", "id", "he", "ru")),
                 CommentTranslatePolicy.exclusions(" EN-us, uk_UA;pt-BR\nin iw rus eng "));
         assertTrue(CommentTranslatePolicy.exclusions(null).isEmpty());
+    }
+
+    @Test public void acceptsCommonLocalKeyboardsAndRejectsBrokenLanguageTags() {
+        assertEquals(new HashSet<>(Arrays.asList("en", "ar", "ru", "uk", "zh", "fr", "it")),
+                CommentTranslatePolicy.exclusions("en،ar؛ru，uk、zh-Hans；fr\u00a0it"));
+        for (String value : Arrays.asList("e-", "e1", "12", "RU-", "-ru", "e", "en--US", "xx", "ен")) {
+            assertEquals(value, "", CommentTranslatePolicy.language(value));
+        }
+        assertEquals("id", CommentTranslatePolicy.language("IN"));
+        assertEquals("fr", CommentTranslatePolicy.language("fra-FR"));
+        assertEquals("de", CommentTranslatePolicy.language("deu"));
+        assertFalse(CommentTranslatePolicy.eligible("ru-RU", "rus", CommentTranslatePolicy.exclusions("")));
     }
 
     @Test public void unknownLanguagesNeverTriggerTranslation() {

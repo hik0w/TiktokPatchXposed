@@ -18,17 +18,16 @@ import java.util.List;
  * Who wrote a comment: the commenter's country flag (with "Author's country") and their @handle,
  * after the name in the comment row. The row is found by TikTok's comment cell bind (it calls
  * PowerCell.onBindItemView and reads the comment's language); the name is the row's text that
- * starts with the commenter's nickname. Rows are reused, so what we add is remembered and replaced
+ * matches the commenter's nickname. Rows are reused, so what we add is remembered and replaced
  * on every bind. The flag is the region TikTok gives the account, not where the person is.
  */
 final class CommentAuthor {
     private static final String CELL = "com.ss.android.ugc.aweme.commentv2.commentlist.powercell.BaseCommentCell";
     private static final String COMMENT = "com.ss.android.ugc.aweme.comment.model.Comment";
     private static final String POWER_CELL = "com.bytedance.ies.powerlist.PowerCell";
-    /** The text we last wrote into a name label, to tell it from TikTok's own writes. */
-    private static final String WRITTEN = "com.golda.patchertiktok.commentAuthor";
-    /** TikTok's own text of that label, before ours was added. */
-    private static final String BASE = "com.golda.patchertiktok.commentAuthorBase";
+    /** Ignore a delayed bind after the same row has been assigned to a different comment. */
+    private static final String BIND = "com.golda.patchertiktok.commentAuthorBind";
+    private static final String NAME = "com.golda.patchertiktok.commentAuthorName";
 
     private static final List<Method> COMMENTS = new ArrayList<>();
     private static Field itemView;
@@ -73,20 +72,32 @@ final class CommentAuthor {
             // No row.
         }
         if (!(row instanceof ViewGroup)) return;
+        ViewGroup view = (ViewGroup) row;
+        Object binding = new Object();
+        Hooks.setExtra(view, BIND, binding);
         Object comment = comment(cell);
         Object user = Reflect.call(comment, "getUser");
         Object nickname = Reflect.call(user, "getNickname");
-        if (!(nickname instanceof String) || ((String) nickname).isEmpty()) return;
+        if (!(nickname instanceof String) || ((String) nickname).isEmpty()) {
+            rememberName(view, null);
+            return;
+        }
         String code = Prefs.on(Prefs.AUTHOR_REGION) ? region(user) : null;
         String flag = RegionFlag.of(code);
         Object handle = Prefs.on(Prefs.COMMENT_HANDLE) ? Reflect.call(user, "getUniqueId") : null;
         String at = handle instanceof String && !((String) handle).isEmpty() && !handle.equals(nickname) ? "@" + handle : null;
-        ViewGroup view = (ViewGroup) row;
-        // TikTok can style the name a moment after the bind; mark it then.
+        if (flag == null && at == null) {
+            rememberName(view, null);
+            return;
+        }
+        // TikTok can style the name a moment after the bind. Discard work for recycled rows.
         view.post(Safe.run("comment author", () -> {
+            if (Hooks.getExtra(view, BIND) != binding) return;
             TextView name = nameLabel(view, (String) nickname);
+            rememberName(view, name);
             if (name == null) return;
             if (flag != null) RegionCard.attach(name, code, user, null, comment);
+            else RegionCard.clear(name);
             mark(name, at, flag);
         }));
     }
@@ -103,13 +114,29 @@ final class CommentAuthor {
         return null;
     }
 
-    /** The row's first text that starts with the nickname: the name, not the comment text under it. */
+    private static void rememberName(ViewGroup row, TextView name) {
+        Object reference = Hooks.getExtra(row, NAME);
+        TextView old = reference instanceof java.lang.ref.WeakReference
+                ? (TextView) ((java.lang.ref.WeakReference<?>) reference).get() : null;
+        if (old == name) return;
+        if (old != null) {
+            RegionCard.clear(old);
+            mark(old, null, null);
+        }
+        Hooks.setExtra(row, NAME, name == null ? null : new java.lang.ref.WeakReference<>(name));
+    }
+
+    /** Reject longer nicknames and comment bodies that only start with this name. */
     private static TextView nameLabel(ViewGroup group, String nickname) {
         for (int index = 0; index < group.getChildCount(); index++) {
             View child = group.getChildAt(index);
             if (child instanceof TextView) {
                 CharSequence text = ((TextView) child).getText();
-                if (text != null && text.toString().startsWith(nickname)) return (TextView) child;
+                if (text == null) continue;
+                int end = FeedAuthorLabel.originalEnd(text);
+                while (end > 0 && (Character.isWhitespace(text.charAt(end - 1))
+                        || text.charAt(end - 1) == '\ufffc')) end--;
+                if (FeedAuthorLabel.matches(text, 0, end, nickname)) return (TextView) child;
             } else if (child instanceof ViewGroup) {
                 // Replies sit in their own rows; stop at a list inside this one.
                 if (Views.isRecycler(child)) continue;
@@ -123,13 +150,9 @@ final class CommentAuthor {
     private static void mark(TextView name, String handle, String flag) {
         CharSequence text = name.getText();
         if (text == null) return;
-        // Our text from the last bind of this reused row goes; TikTok's own (and its spans) stays.
-        Object written = Hooks.getExtra(name, WRITTEN);
-        Object before = Hooks.getExtra(name, BASE);
-        CharSequence base = written instanceof String && before instanceof CharSequence && text.toString().equals(written)
-                ? (CharSequence) before : text;
-        Hooks.setExtra(name, BASE, base);
-        SpannableStringBuilder result = new SpannableStringBuilder(base);
+        int end = FeedAuthorLabel.originalEnd(text);
+        if (end == text.length() && handle == null && flag == null) return;
+        SpannableStringBuilder result = FeedAuthorLabel.original(text, end);
         if (handle != null) {
             int start = result.length();
             result.append(' ').append(handle);
@@ -139,7 +162,7 @@ final class CommentAuthor {
         }
         if (flag != null) result.append(' ').append(flag);
         if (result.toString().equals(text.toString())) return;
-        Hooks.setExtra(name, WRITTEN, result.toString());
+        FeedAuthorLabel.markSuffix(result, end);
         name.setText(result);
     }
 
@@ -148,10 +171,8 @@ final class CommentAuthor {
      * the same @handle in the feed or on a profile is used, else no flag.
      */
     private static String region(Object user) {
-        for (String getter : new String[]{"getRegion", "getAccountRegion", "getIsoCountryCode"}) {
-            Object value = Reflect.call(user, getter);
-            if (value instanceof String && ((String) value).length() == 2) return (String) value;
-        }
+        String code = AuthorRegion.userRegion(user);
+        if (code != null) return code;
         Object handle = Reflect.call(user, "getUniqueId");
         return handle instanceof String ? AuthorRegion.seen((String) handle) : null;
     }

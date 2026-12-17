@@ -2,23 +2,24 @@ package com.golda.patchertiktok;
 
 import android.content.Context;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 /**
  * Dates as a date and time instead of "2d ago": under feed videos and in story headers, on
  * comments and on reposts. TikTok formats each of these with small static helpers that take
  * milliseconds; while one of the named screens binds, those helpers answer with the absolute time
- * instead. The feed row formats inline and then prefixes "· " in one static (String) -> String
- * of its view model; there the post's own time replaces the text. Model times are not touched.
+ * instead. The feed path uses the older prefix helper or the inline state builder in 48.x.
+ * Model times are not touched.
  */
 final class ExactTime {
     private static final String FEED_VM = "com.ss.android.ugc.aweme.feed.assem.videoauthorinfo.VideoAuthorInfoVM";
     private static final String ITEM = "com.ss.android.ugc.aweme.feed.model.VideoItemParams";
+    private static final String AWEME = "com.ss.android.ugc.aweme.feed.model.Aweme";
     private static final String CELL = "com.ss.android.ugc.aweme.commentv2.commentlist.powercell.BaseCommentCell";
     private static final String COMMENT = "com.ss.android.ugc.aweme.comment.model.Comment";
     /** Repost panels and the profile repost tab: their dates go through the same helpers. */
@@ -31,7 +32,7 @@ final class ExactTime {
 
     /** Nesting depth of the screens whose date helpers answer with absolute times. */
     private static final ThreadLocal<int[]> SCOPE = ThreadLocal.withInitial(() -> new int[1]);
-    /** The feed post's time in seconds while its row state is built, else 0. */
+    /** Validated feed creation time in milliseconds while its row state is built, else 0. */
     private static final ThreadLocal<long[]> POST = ThreadLocal.withInitial(() -> new long[1]);
 
     private ExactTime() { }
@@ -61,17 +62,19 @@ final class ExactTime {
                 helpers.addAll(found);
             }
         }
+        int installedHelpers = 0;
         for (Method helper : helpers) {
-            Hooks.tryHook(helper, new Hooks.Hook() {
+            if (Hooks.tryHook(helper, new Hooks.Hook() {
                 @Override protected void after(Hooks.Call param) {
                     if (SCOPE.get()[0] == 0 || !Prefs.on(Prefs.EXACT_TIME) || !(param.args[0] instanceof Long)) return;
                     long millis = (Long) param.args[0];
                     if (millis >= EARLIEST && millis < System.currentTimeMillis() + 86_400_000L) param.setResult(format(millis));
                 }
-            });
+            })) installedHelpers++;
         }
         int feed = installFeed(loader);
-        RuntimeLog.log("exact time: scopes=" + scopes + " helpers=" + helpers.size() + " feed=" + feed);
+        if (feed == 0) RuntimeLog.log("exact time: feed date unavailable");
+        RuntimeLog.log("exact time: scopes=" + scopes + " helpers=" + installedHelpers + " feed=" + feed);
     }
 
     /** Static (long) or (long, Context) -> String methods a screen calls: TikTok's date helpers. */
@@ -113,58 +116,123 @@ final class ExactTime {
                 prefixes++;
             }
         }
-        if (prefixes != 1) return 0;
+        if (prefixes != 1) return installInlineFeed(loader, vm, item);
         int hooks = 0;
         for (Method method : Reflect.methods(vm)) {
             Class<?>[] p = method.getParameterTypes();
             if (!method.getName().equals("paramSync2StateAccept") || p.length != 2 || p[1] != item) continue;
-            Hooks.tryHook(method, new Hooks.Hook() {
+            if (Hooks.tryHook(method, new Hooks.Hook() {
                 @Override protected void before(Hooks.Call param) {
-                    Object seconds = Reflect.call(Reflect.call(param.args[1], "getAweme"), "getCreateTime");
-                    POST.get()[0] = seconds instanceof Long ? (Long) seconds : 0;
+                    Object created = Prefs.on(Prefs.EXACT_TIME)
+                            ? Reflect.call(Reflect.call(param.args[1], "getAweme"), "getCreateTime") : null;
+                    POST.get()[0] = FeedDate.millis(created, System.currentTimeMillis());
                 }
                 @Override protected void after(Hooks.Call param) { POST.get()[0] = 0; }
-            });
-            hooks++;
+            })) hooks++;
         }
         if (hooks == 0) return 0;
-        Hooks.tryHook(prefix, new Hooks.Hook() {
+        return Hooks.tryHook(prefix, new Hooks.Hook() {
             @Override protected void after(Hooks.Call param) {
-                long seconds = POST.get()[0];
+                long millis = POST.get()[0];
                 Object shown = param.getResult();
-                if (seconds <= 0 || !Prefs.on(Prefs.EXACT_TIME) || !(shown instanceof String) || ((String) shown).isEmpty()) return;
-                long millis = seconds * 1000L;
-                if (millis < EARLIEST) return;
+                if (millis == 0 || !Prefs.on(Prefs.EXACT_TIME) || !(shown instanceof String) || ((String) shown).isEmpty()) return;
                 // TikTok's prefix stays; only the date after it changes.
                 String text = (String) shown;
                 String date = (String) param.args[0];
                 int at = date == null || date.isEmpty() ? -1 : text.lastIndexOf(date);
                 param.setResult((at >= 0 ? text.substring(0, at) : "· ") + format(millis));
             }
-        });
-        return hooks + 1;
+        }) ? hooks + 1 : 0;
     }
 
-    private static final ThreadLocal<java.text.SimpleDateFormat[]> FORMATS = ThreadLocal.withInitial(() -> new java.text.SimpleDateFormat[4]);
-    private static final ThreadLocal<Locale[]> FORMAT_LOCALE = ThreadLocal.withInitial(() -> new Locale[1]);
+    /**
+     * 48.1.3 and 48.2.4 inline the old helper. Only the creation-date branch asks whether the
+     * post is scheduled. View counts and highlight repost times also start with a middle dot,
+     * so guessing from the text alone would overwrite both. Resolve the state by its constructor
+     * and the VM's return type. Never write into a model or hook a general text widget.
+     */
+    private static int installInlineFeed(ClassLoader loader, Class<?> vm, Class<?> item) {
+        for (Method method : Reflect.methods(vm)) {
+            Class<?>[] params = method.getParameterTypes();
+            if (!method.getName().equals("paramSync2StateAccept") || params.length != 2 || params[1] != item) continue;
+            List<String> calls = Discovery.invokedBy(vm.getName(), method.getName());
+            if (!calls.contains(AWEME + "#getCreateTime")) continue;
+            Method scheduled = null;
+            Constructor<?> state = null;
+            for (String call : calls) {
+                if (call.endsWith("#isScheduleVideo")) {
+                    Class<?> type = Hooks.findClass(call.substring(0, call.indexOf('#')), loader);
+                    if (type == null) continue;
+                    for (Method candidate : Reflect.methods(type)) {
+                        Class<?>[] args = candidate.getParameterTypes();
+                        if (!candidate.getName().equals("isScheduleVideo") || args.length != 1
+                                || !AWEME.equals(args[0].getName()) || candidate.getReturnType() != boolean.class
+                                || !Modifier.isStatic(candidate.getModifiers())) continue;
+                        if (scheduled != null && !scheduled.equals(candidate)) return 0;
+                        scheduled = candidate;
+                    }
+                } else if (call.endsWith("#<init>")) {
+                    Class<?> type = Hooks.findClass(call.substring(0, call.indexOf('#')), loader);
+                    if (type == null || !method.getReturnType().isAssignableFrom(type)) continue;
+                    for (Constructor<?> ctor : Reflect.constructors(type)) {
+                        Class<?>[] args = ctor.getParameterTypes();
+                        if (args.length != 5 || args[0] != String.class || args[1] != int.class
+                                || args[2] != int.class || !"kotlin.Pair".equals(args[3].getName())
+                                || args[4] != String.class) continue;
+                        if (state != null && !state.equals(ctor)) return 0;
+                        state = ctor;
+                    }
+                }
+            }
+            if (scheduled == null || state == null) continue;
+            ThreadLocal<FeedDate.Bind> binding = new ThreadLocal<>();
+            if (!Hooks.tryHook(state, new Hooks.Hook() {
+                @Override protected void before(Hooks.Call call) {
+                    FeedDate.Bind bind = binding.get();
+                    Object post = bind == null ? null : bind.datedPost();
+                    if (post == null || !(call.args[4] instanceof String)) return;
+                    String original = (String) call.args[4];
+                    if (FeedDate.prefix(original) == null) return;
+                    long time = Prefs.on(Prefs.EXACT_TIME)
+                            ? FeedDate.millis(Reflect.call(post, "getCreateTime"), System.currentTimeMillis()) : 0;
+                    String flag = Prefs.on(Prefs.AUTHOR_REGION) ? RegionFlag.of(AuthorRegion.region(post)) : null;
+                    if (time > 0 || flag != null) {
+                        call.args[4] = FeedDate.label(original, time > 0 ? format(time) : null, flag);
+                    }
+                }
+            })) return 0;
+            if (!Hooks.tryHook(scheduled, new Hooks.Hook() {
+                @Override protected void after(Hooks.Call call) {
+                    FeedDate.Bind bind = binding.get();
+                    if (bind != null) bind.scheduled(call.args[0], call.getResult());
+                }
+            })) return 0;
+            if (!Hooks.tryHook(method, new Hooks.Hook() {
+                @Override protected void before(Hooks.Call call) {
+                    FeedDate.Bind parent = binding.get();
+                    boolean enabled = Prefs.on(Prefs.EXACT_TIME) || Prefs.on(Prefs.AUTHOR_REGION);
+                    if (enabled || parent != null) {
+                        Object post = enabled ? Reflect.call(call.args[1], "getAweme") : null;
+                        binding.set(new FeedDate.Bind(parent, post));
+                    }
+                }
+                @Override protected void after(Hooks.Call call) {
+                    FeedDate.Bind bind = binding.get();
+                    if (bind == null) return;
+                    if (bind.parent == null) binding.remove();
+                    else binding.set(bind.parent);
+                }
+            })) return 0;
+            return 3;
+        }
+        return 0;
+    }
 
-    /** "21 Oct, 14:05" this year, "21 Oct 2025, 14:05" before; seconds when chosen. In the phone's language and clock style. */
+    private static final ThreadLocal<PostTime> FORMATS = ThreadLocal.withInitial(PostTime::new);
+
     static String format(long millis) {
-        Locale locale = Locale.getDefault();
-        java.text.SimpleDateFormat[] cache = FORMATS.get();
-        if (!locale.equals(FORMAT_LOCALE.get()[0])) {
-            java.util.Arrays.fill(cache, null);
-            FORMAT_LOCALE.get()[0] = locale;
-        }
-        java.util.Calendar then = java.util.Calendar.getInstance();
-        then.setTimeInMillis(millis);
-        boolean thisYear = then.get(java.util.Calendar.YEAR) == java.util.Calendar.getInstance().get(java.util.Calendar.YEAR);
-        boolean seconds = Prefs.on(Prefs.EXACT_TIME_SECONDS);
-        int slot = (thisYear ? 0 : 1) + (seconds ? 2 : 0);
-        if (cache[slot] == null) {
-            String skeleton = (thisYear ? "dMMM" : "dMMMy") + (seconds ? "jms" : "jm");
-            cache[slot] = new java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale);
-        }
-        return cache[slot].format(new java.util.Date(millis));
+        return FORMATS.get().format(millis, System.currentTimeMillis(), I18n.locale(),
+                java.util.TimeZone.getDefault(), Prefs.on(Prefs.EXACT_TIME_SECONDS),
+                android.text.format.DateFormat::getBestDateTimePattern);
     }
 }

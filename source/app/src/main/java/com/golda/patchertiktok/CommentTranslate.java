@@ -43,6 +43,7 @@ final class CommentTranslate {
     private static final AtomicBoolean FAILED = new AtomicBoolean();
     private static final AtomicBoolean UNSUPPORTED = new AtomicBoolean();
     private static final LinkedHashMap<String, Pending> PENDING = new LinkedHashMap<>();
+    private static final Rect VISIBLE = new Rect(); // Only used on the main thread.
     private static volatile Exclusions exclusions = new Exclusions("");
     private static volatile long generation;
     private static volatile boolean ready;
@@ -60,10 +61,15 @@ final class CommentTranslate {
 
     /** perSecond is clamped to [1,5]; direct volatile-field writes are also accepted. */
     static synchronized void configure(boolean autoTranslate, String excluded, int perSecond) {
-        excludedLanguages = excluded == null ? "" : excluded;
-        exclusions = new Exclusions(excludedLanguages);
-        maxPerSecond = CommentTranslatePolicy.rate(perSecond);
+        String languages = excluded == null ? "" : excluded;
+        int rate = CommentTranslatePolicy.rate(perSecond);
+        if (enabled == autoTranslate && rate == maxPerSecond && languages.equals(excludedLanguages)
+                && languages.equals(exclusions.input)) return;
+        excludedLanguages = languages;
+        if (!languages.equals(exclusions.input)) exclusions = new Exclusions(languages);
+        maxPerSecond = rate;
         generation++;
+        inline = false;
         enabled = autoTranslate;
     }
 
@@ -126,7 +132,9 @@ final class CommentTranslate {
             for (Method method : Reflect.methods(owner)) {
                 if (!method.getName().equals(parts[1])) continue;
                 Hooks.hook(method, new Hooks.Hook() {
-                    @Override protected void before(Hooks.Call call) { inline = true; }
+                    @Override protected void before(Hooks.Call call) {
+                        if (useNativeSwitch()) inline = true;
+                    }
                 });
             }
             for (String call : Discovery.invokedBy(parts[0], parts[1])) {
@@ -149,13 +157,17 @@ final class CommentTranslate {
                         || target.getParameterCount() != 0) continue;
                 Hooks.hook(target, new Hooks.Hook() {
                     @Override protected void after(Hooks.Call call) {
-                        if (enabled && !Boolean.TRUE.equals(call.getResult())) call.setResult(true);
+                        if (useNativeSwitch() && !Boolean.TRUE.equals(call.getResult())) call.setResult(true);
                     }
                 });
                 hooks++;
             }
         }
         return hooks;
+    }
+
+    private static boolean useNativeSwitch() {
+        return CommentTranslatePolicy.canUseNativeSwitch(ready && enabled, exclusions.values);
     }
 
     private static void bound(Object cell) throws Throwable {
@@ -167,8 +179,9 @@ final class CommentTranslate {
         Object comment = anchors.presenterComment.get(presenter);
         if (comment == null) return;
         String target = anchors.targetLanguage();
+        if (!eligible(comment, target)) return;
         String id = key(comment, target);
-        if (!eligible(comment, target) || GATE.seen(id, SystemClock.elapsedRealtime())) return;
+        if (GATE.seen(id, SystemClock.elapsedRealtime())) return;
         // Rebinds coalesce by ID. Replacement tracks the latest cell without retaining its view.
         if (!PENDING.containsKey(id) && PENDING.size() >= QUEUE_LIMIT) return;
         PENDING.put(id, new Pending(cell, comment, view, target, generation,
@@ -206,7 +219,7 @@ final class CommentTranslate {
 
     private static void drain() {
         scheduled = false;
-        if (!ready || !enabled) { PENDING.clear(); return; }
+        if (!ready || !enabled || inline) { PENDING.clear(); return; }
         try {
             long now = SystemClock.elapsedRealtime();
             Iterator<java.util.Map.Entry<String, Pending>> iterator = PENDING.entrySet().iterator();
@@ -228,7 +241,7 @@ final class CommentTranslate {
                 // Binding happens before attachment. The debounce gives attachment a chance;
                 // offscreen/recycled rows are dropped, and will be considered on their next bind.
                 if (!view.isAttachedToWindow() || !view.isShown() || view.getWindowVisibility() != View.VISIBLE
-                        || !view.getGlobalVisibleRect(new Rect())) {
+                        || !view.getGlobalVisibleRect(VISIBLE)) {
                     iterator.remove();
                     continue;
                 }

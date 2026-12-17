@@ -10,6 +10,15 @@ import java.util.List;
 public class PlaybackSpeedTest {
     private static final List<Float> DEFAULT = Arrays.asList(0.5f, 1f, 1.5f, 2f);
 
+    @Test public void acceptsOnlyRecognisedTikTokLists() {
+        org.junit.Assert.assertTrue(PlaybackSpeed.nativeSpeedList(DEFAULT));
+        org.junit.Assert.assertTrue(PlaybackSpeed.nativeSpeedList(Arrays.asList(0.5f, 1f, 1.5f, 2f, 3f)));
+        org.junit.Assert.assertFalse(PlaybackSpeed.nativeSpeedList(null));
+        org.junit.Assert.assertFalse(PlaybackSpeed.nativeSpeedList(Arrays.asList(0.5f, 1f, 2f)));
+        org.junit.Assert.assertFalse(PlaybackSpeed.nativeSpeedList(Arrays.asList(0.5d, 1d, 1.5d, 2d)));
+        org.junit.Assert.assertFalse(PlaybackSpeed.nativeSpeedList(Arrays.asList("0.5", "1", "1.5", "2")));
+    }
+
     @Test public void emptyInputUsesStandardSpeeds() {
         assertEquals(DEFAULT, PlaybackSpeed.parseSpeeds(null));
         assertEquals(DEFAULT, PlaybackSpeed.parseSpeeds(""));

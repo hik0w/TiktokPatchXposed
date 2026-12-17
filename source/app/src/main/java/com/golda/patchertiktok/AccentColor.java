@@ -381,9 +381,9 @@ final class AccentColor {
             if (current == 2) return;
             android.content.SharedPreferences.Editor editor = modes.edit().putInt("dark_mode", 2);
             if (!modes.contains(saved)) editor.putInt(saved, current);
-            editor.commit();
+            editor.apply();
         } else if (modes.contains(saved)) {
-            modes.edit().putInt("dark_mode", modes.getInt(saved, 1)).remove(saved).commit();
+            modes.edit().putInt("dark_mode", modes.getInt(saved, 1)).remove(saved).apply();
         }
     }
 

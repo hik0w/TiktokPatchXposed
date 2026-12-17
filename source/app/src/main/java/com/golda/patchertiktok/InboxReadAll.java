@@ -32,26 +32,16 @@ final class InboxReadAll {
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
 
     private static ClassLoader loader;
-    private static Class<?> store;
-    private static Method allChats;
+    private static InboxQuery allChats;
 
     private InboxReadAll() { }
 
     static void install(ClassLoader classLoader) {
         loader = classLoader;
         Class<?> tab = Hooks.findClass(TAB, classLoader);
-        store = Discovery.firstClass(classLoader, ALL_QUERY);
-        if (store != null) {
-            for (Method method : Reflect.methods(store)) {
-                Class<?>[] p = method.getParameterTypes();
-                if (p.length == 5 && p[0] == int.class && p[1] == int.class && p[2].isEnum() && p[4] == boolean.class) {
-                    allChats = method;
-                    allChats.setAccessible(true);
-                }
-            }
-        }
+        allChats = InboxQuery.resolve(classLoader, Discovery.methodsUsing(ALL_QUERY));
         if (tab == null || allChats == null) {
-            RuntimeLog.log("read all unavailable: " + (tab == null ? "tab" : "chat store") + " not found");
+            RuntimeLog.log("read all unavailable: " + (tab == null ? "tab not found" : "query missing or ambiguous"));
             return;
         }
         int hooks = 0;
@@ -103,13 +93,9 @@ final class InboxReadAll {
 
     private static Batch load() throws ReflectiveOperationException {
         List<Object> social = StreakSentCheck.socialObjects(StreakApi.service(loader, CORE_SERVICE));
-        Object dao = find(social, store::isInstance);
+        Object dao = find(social, allChats.method.getDeclaringClass()::isInstance);
         if (dao == null) return null;
-        Object all = null;
-        for (Object constant : allChats.getParameterTypes()[2].getEnumConstants()) {
-            if ("ALL".equals(((Enum<?>) constant).name())) all = constant;
-        }
-        List<?> chats = list(allChats.invoke(dao, -1, -1, all, null, false));
+        List<?> chats = list(allChats.invoke(dao));
         if (chats == null) return null;
         Batch batch = new Batch();
         batch.chats = chats;

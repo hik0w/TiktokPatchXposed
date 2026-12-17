@@ -13,8 +13,10 @@ final class SeenIds {
     private int size;
 
     SeenIds(int capacity) {
+        if (capacity < 1) throw new IllegalArgumentException("Positive history size required");
         ring = new long[capacity];
-        int slots = Integer.highestOneBit(capacity * 3 / 2 - 1) << 1;
+        // Even a single-entry ring needs an empty slot to terminate an unsuccessful lookup.
+        int slots = Integer.highestOneBit(Math.max(1, capacity * 3 / 2 - 1)) << 1;
         table = new long[slots];
         mask = slots - 1;
     }

@@ -1,6 +1,5 @@
 package com.golda.patchertiktok;
 
-import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -236,11 +235,13 @@ final class Regions {
         return all;
     }
 
-    static List<Region> sorted(Locale locale) {
-        List<Region> result = new ArrayList<>(all());
-        Collator collator = Collator.getInstance(locale);
-        result.sort((a, b) -> collator.compare(a.name(locale), b.name(locale)));
-        return result;
+    static List<LocalizedChoice> countries(Locale locale) {
+        List<LocalizedChoice> result = new ArrayList<>(all().size());
+        for (Region region : all()) {
+            result.add(new LocalizedChoice(region.iso, region.name(locale),
+                    "en".equals(locale.getLanguage()) ? null : region.name(Locale.ENGLISH), null));
+        }
+        return LocalizedChoice.sorted(result, locale);
     }
 
     static Region find(String iso) {

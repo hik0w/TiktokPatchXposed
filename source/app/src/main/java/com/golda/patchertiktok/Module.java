@@ -38,6 +38,7 @@ final class Module {
             run("comment limit", () -> CommentLimit.install(loader));
             run("overlay", () -> Overlay.install(loader));
             run("author region", () -> AuthorRegion.install(loader));
+            run("profile copy", () -> ProfileCopy.install(loader));
             run("LIVE button", () -> LiveButton.install(loader));
             run("downloads", () -> Downloads.install(loader));
             run("clean links", CleanLinks::install);
@@ -75,6 +76,10 @@ final class Module {
     private static void startup(Application app, ClassLoader loader, boolean main) {
         // Every step goes through run(): one that fails must not stop the ones after it.
         run("settings", () -> Prefs.load(app));
+        if (main) run("A/B lab", () -> {
+            AbLab.init(app);
+            Prefs.refreshStartSnapshot();
+        });
         if (main) run("log", () -> RuntimeLog.attach(app));
         if (main) run("crash log", () -> CrashLog.install(app));
         if (main && SafeMode.active()) {
@@ -109,6 +114,7 @@ final class Module {
         run("unsent messages", () -> UnsentMessages.install(loader));
         run("LIVE record", () -> LiveRecord.install(loader));
         run("read all", () -> InboxReadAll.install(loader));
+        run("navigation bars", () -> NavigationBars.install(loader));
         run("comment author", () -> CommentAuthor.install(loader));
         run("native auto-scroll", () -> AutoScroll.installNative(loader));
         run("exact time", () -> ExactTime.install(loader));
@@ -128,8 +134,9 @@ final class Module {
             Runnable configure = () -> PlaybackSpeed.configure(Prefs.on(Prefs.REMEMBER_SPEED), Prefs.text(Prefs.SPEEDS));
             configure.run();
             Prefs.listen(configure);
-            PlaybackSpeed.install(loader);
+            PlaybackSpeed.install(app, loader);
         });
+        if (HoldSpeed.enabled()) run("edge speed", () -> HoldSpeed.install(loader));
         run("auto-scroll share panel", () -> AutoScroll.installSharePanel(loader));
         run("streak sticker", () -> StreakSticker.prepare(loader));
         run("downloads plus", () -> {
@@ -141,16 +148,20 @@ final class Module {
             Prefs.listen(configure);
             DownloadsPlus.install(loader);
         });
+        run("A/B lab registry", () -> AbLab.prepareRegistry(loader));
         run("A/B overrides", () -> AbOverrides.install(loader));
         run("offline videos", () -> OfflineMore.install(loader));
         run("startup ads", () -> StartupAds.install(loader));
         run("seekbar", () -> Seekbar.install(loader));
         run("foreground", () -> Foreground.install(app));
         run("settings row", () -> SettingsEntry.install(app, loader));
+        run("profile menu", () -> ProfileMenuEntry.install(loader));
         run("auto streaks", () -> AutoStreakManager.install(app, loader));
         run("code index release", Discovery::release);
         RuntimeLog.log(BuildConfig.VERSION_NAME + " started in " + app.getPackageName());
         run("safe mode", SafeMode::started);
+        run("A/B lab holdback", AbLab::started);
+        run("update check", () -> UpdateCheck.maybeCheck(app));
     }
 
     /**

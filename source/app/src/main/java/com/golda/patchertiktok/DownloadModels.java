@@ -17,6 +17,9 @@ final class DownloadModels {
         final long bytes;
         final long bitrate;
         final boolean estimated;
+        final List<String> previews;
+        final int photoNumber;
+        final int photoTotal;
 
         Item(DownloadFormat.Kind kind, List<String> urls, int width, int height,
                 long bytes, long bitrate, boolean estimated) {
@@ -27,7 +30,25 @@ final class DownloadModels {
             this.bytes = bytes;
             this.bitrate = bitrate;
             this.estimated = estimated;
+            previews = Collections.emptyList();
+            photoNumber = photoTotal = 0;
         }
+
+        private Item(Item picture, int number, int total, List<String> thumbnails) {
+            kind = picture.kind;
+            urls = picture.urls;
+            width = picture.width;
+            height = picture.height;
+            bytes = picture.bytes;
+            bitrate = picture.bitrate;
+            estimated = picture.estimated;
+            previews = Collections.unmodifiableList(new ArrayList<>(thumbnails));
+            photoNumber = number;
+            photoTotal = total;
+        }
+
+        int indexOr(int fallback) { return photoNumber > 0 ? photoNumber : fallback; }
+        int countOr(int fallback) { return photoTotal > 0 ? photoTotal : fallback; }
 
         String label() { return DownloadFormat.qualityLabel(width, height, bytes, estimated); }
     }
@@ -66,8 +87,30 @@ final class DownloadModels {
 
     static Item audio(Object aweme) {
         Object address = Reflect.call(Reflect.call(aweme, "getMusic"), "getPlayUrl");
-        return item(DownloadFormat.Kind.AUDIO, address, 0, 0,
-                number(Reflect.call(address, "getSize")), 0, false);
+        // Some tracks expose several encodings of the same sound. Prefer a direct MP3 when
+        // offered, preserving all fallback URLs, signatures and order within each group. The
+        // download still uses the actual file header for its extension and MediaStore type.
+        List<String> sources = urls(address);
+        if (sources.isEmpty()) return null;
+        if (sources.size() > 1) sources.sort(Comparator.comparing(url -> !mp3Source(url)));
+        long bytes = number(Reflect.call(address, "getSize"));
+        if (bytes <= 0) bytes = number(Reflect.get(address, "size"));
+        return new Item(DownloadFormat.Kind.AUDIO, sources, 0, 0, Math.max(0, bytes), 0, false);
+    }
+
+    private static boolean mp3Source(String url) {
+        try {
+            java.net.URI uri = new java.net.URI(url);
+            String path = uri.getPath();
+            if (path != null && path.regionMatches(true, path.length() - 4, ".mp3", 0, 4)) return true;
+            String query = uri.getRawQuery();
+            if (query == null) return false;
+            for (String part : query.split("&")) {
+                if ("format=mp3".equalsIgnoreCase(part) || "mime_type=audio_mpeg".equalsIgnoreCase(part)
+                        || "mime_type=audio%2Fmpeg".equalsIgnoreCase(part)) return true;
+            }
+        } catch (java.net.URISyntaxException ignored) { }
+        return false;
     }
 
     static List<?> photoImages(Object aweme) {
@@ -84,9 +127,20 @@ final class DownloadModels {
         for (Object image : images) {
             Item best = item(DownloadFormat.Kind.PHOTO, photoAddress(image), 0, 0, 0, 0, false);
             if (best == null) return Collections.emptyList();
-            result.add(best);
+            if (images.size() == 1) result.add(best);
+            else result.add(new Item(best, result.size() + 1, images.size(), thumbnails(image, best)));
         }
         return result;
+    }
+
+    /** Never download an original for the grid, or confuse a thumbnail with the saved picture. */
+    private static List<String> thumbnails(Object image, Item original) {
+        for (String field : new String[]{"thumbnail", "labelThumb"}) {
+            List<String> sources = urls(Reflect.get(image, field));
+            sources.removeIf(url -> !url.regionMatches(true, 0, "https://", 0, 8) || original.urls.contains(url));
+            if (!sources.isEmpty()) return sources;
+        }
+        return Collections.emptyList();
     }
 
     /** One picture at {@code address} (an address model), or null without a usable URL. */
@@ -97,7 +151,7 @@ final class DownloadModels {
     /** Names of the full-size picture in TikTok's photo models, best first; the clean one has no watermark. */
     private static final String[] PHOTO_FIELDS = {"displayImageNoWatermark", "displayImage", "urlModel", "labelLarge"};
     /** Smaller or altered copies that are never the picture itself. */
-    private static final String[] NOT_PHOTO = {"thumbnail", "translated", "dynamic", "cover", "preview", "watermark"};
+    private static final String[] NOT_PHOTO = {"thumb", "translated", "dynamic", "cover", "preview", "watermark"};
 
     /**
      * The address of one carousel picture. Named fields come first; when TikTok renames them, the

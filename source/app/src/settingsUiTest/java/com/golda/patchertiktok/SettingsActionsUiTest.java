@@ -66,11 +66,6 @@ public class SettingsActionsUiTest {
         controller.setup();
         decor = activity.getWindow().getDecorView();
         settle();
-        if (!"preview".equals(BuildConfig.BUILD_TYPE)) {
-            tap(S.MODE_ALL);
-            assertFalse(Prefs.on(Prefs.SETTINGS_SIMPLE));
-            assertTrue(label(S.MODE_ALL).isSelected());
-        }
         assertNotNull(label(S.SECTION_PLAYBACK));
         assertNotNull(label(S.ACCOUNT_TOOLS));
         assertFalse(Prefs.restartPending());
@@ -105,7 +100,7 @@ public class SettingsActionsUiTest {
     }
 
     private View row(S key) {
-        View target = label(key);
+        View target = label(SettingStyle.title(key));
         assertNotNull("Missing " + key, target);
         while (!target.isClickable() && target.getParent() instanceof View) target = (View) target.getParent();
         assertTrue("No action for " + key, target.isClickable() && target.isEnabled());
@@ -135,7 +130,7 @@ public class SettingsActionsUiTest {
     }
 
     private void capture(String name) throws Exception {
-        File dir = new File(System.getProperty("preview.screens", "build/reports/settings-ui"));
+        File dir = new File(System.getProperty("settings.screens", "build/reports/settings-ui"));
         assertTrue(dir.isDirectory() || dir.mkdirs());
         Bitmap frame = Bitmap.createBitmap(decor.getWidth(), decor.getHeight(), Bitmap.Config.ARGB_8888);
         try {
@@ -251,6 +246,365 @@ public class SettingsActionsUiTest {
         checked(row(title), was, "android.widget.Switch");
         assertEquals(key, before, Prefs.switches());
         assertFalse(key, Prefs.restartPending());
+    }
+
+    private void details(boolean expand) {
+        String action = I18n.get(expand ? S.SHOW_HINTS : S.HIDE_HINTS);
+        View button = find(decor, v -> action.contentEquals(v.getContentDescription() == null
+                ? "" : v.getContentDescription()));
+        assertNotNull(action, button);
+        assertTrue(button.performClick());
+        settle();
+        assertEquals(expand, button.isSelected());
+    }
+
+    @Test public void compactFeedExpandsInlineWithoutRecreatingOrTogglingRows() throws Exception {
+        tap(S.SECTION_FEED);
+        assertNotNull(label(S.FEED_HIDE));
+        assertNotNull(label(S.ADS_HINT));
+        assertNull(label(S.ADS_DESC));
+        Map<String, Boolean> before = Prefs.switches();
+        View ads = row(S.ADS);
+        assertSame(S.ADS, ads.getTag());
+        assertTrue(ads.getContentDescription().toString().contains(I18n.get(S.ADS_DESC)));
+        assertFalse(ads.getContentDescription().toString().contains(".. "));
+        assertEquals("简介。 重新启动", ModSettingsActivity.spokenSentence("简介。", "重新启动"));
+        assertEquals("Пауза. Описание", ModSettingsActivity.spokenSentence("Пауза", "Описание"));
+        assertNotNull(label(S.FOR_YOU));
+        View shortcut = row(S.FILTER_LANGUAGE);
+        assertSame(shortcut.getParent(), row(S.AI_CONTENT).getParent());
+        assertTrue(shortcut.getTop() < row(S.AI_CONTENT).getTop());
+        capture("enhanced-feed");
+        details(true);
+        assertSame(ads, row(S.ADS));
+        assertNotNull(label(S.ADS_DESC));
+        assertNotNull(label(S.HIDE_PHOTOS_DESC));
+        assertNull(label(S.ADS_HINT));
+        details(false);
+        assertNotNull(label(S.ADS_HINT));
+        assertNull(label(S.HIDE_PHOTOS_DESC));
+        assertEquals(before, Prefs.switches());
+        assertFalse(Prefs.restartPending());
+    }
+
+    private TextView country(String iso) {
+        TextView value = (TextView) find(decor, v -> v instanceof TextView && iso.equals(v.getTag()));
+        assertNotNull(iso, value);
+        assertEquals(Regions.find(iso).name(I18n.labelLocale()), value.getText().toString());
+        assertTrue(value.getCompoundDrawablesRelative()[0] instanceof FlagDot);
+        return value;
+    }
+
+    @Test public void bothCountryFlagsRemainIndependentOfTheLanguageFilter() throws Exception {
+        country("de");
+        Prefs.setRegion("fr");
+        Prefs.setText(Prefs.FEED_REGION, "by");
+        Prefs.set(Prefs.FEED_REGION_OWN, true);
+        settle();
+        country("fr");
+        tap(S.SECTION_REGION);
+        country("fr");
+        country("by");
+        assertNull(label(S.FILTER_LANGUAGE));
+        capture("enhanced-countries");
+        back();
+        tap(S.SECTION_FEED);
+        assertNull(label(S.FEED_LANGUAGES));
+        checked(row(S.FILTER_LANGUAGE), false, "android.widget.Switch");
+        tap(S.FILTER_LANGUAGE);
+        assertNotNull(label(S.FEED_LANGUAGES));
+        assertEquals("fr", Prefs.region());
+        assertEquals("by", Prefs.feedRegion());
+        Prefs.setRegion("");
+        settle();
+        assertNotNull(label(S.FEED_LANGUAGES));
+        checked(row(S.FILTER_LANGUAGE), true, "android.widget.Switch");
+        assertFalse(Prefs.on(Prefs.AB_LAB));
+    }
+
+    private android.widget.ListView languagesList() throws Exception {
+        android.widget.ListView list = (android.widget.ListView) find(decor, v -> v instanceof android.widget.ListView);
+        assertNotNull(list);
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+        while (list.getCount() < 40 && System.nanoTime() < limit) {
+            Thread.sleep(12);
+            settle();
+        }
+        assertTrue("Language index", list.getCount() > 40);
+        return list;
+    }
+
+    private static void chooseLanguage(android.widget.ListView list, int index, String expected) {
+        android.widget.ListAdapter adapter = list.getAdapter();
+        if (expected != null) assertEquals(expected, ((LocalizedChoice) adapter.getItem(index)).iso);
+        assertTrue(list.performItemClick(adapter.getView(index, null, list), index, index));
+        settle();
+    }
+
+    @Test public void multiselectSurvivesSearchNavigationAndReturnsToTheAppLanguage() throws Exception {
+        Prefs.setText(Prefs.TRANSLATE_EXCLUDE, "de,fr");
+        tap(S.SECTION_FEED);
+        tap(S.FILTER_LANGUAGE);
+        assertEquals("ru", FeedLanguages.active().csv);
+        tap(S.FEED_LANGUAGES);
+        android.widget.ListView list = languagesList();
+        android.widget.EditText query = (android.widget.EditText) find(decor, v -> v instanceof android.widget.EditText);
+        assertNotNull(query);
+        android.widget.CheckedTextView automatic = (android.widget.CheckedTextView) list.getAdapter().getView(0, null, list);
+        assertTrue(automatic.isChecked());
+        assertTrue(automatic.getText().toString().contains(I18n.get(S.FEED_LANGUAGE_AUTO)));
+        for (String code : new String[]{"pt", "ja", "es"}) {
+            query.setText(code);
+            settle();
+            chooseLanguage(list, 0, code);
+        }
+        assertEquals("pt,ja,es", Prefs.text(Prefs.FEED_LANGUAGES));
+        assertEquals("pt,ja,es", store.getString(Prefs.FEED_LANGUAGES, ""));
+        assertEquals("de,fr", Prefs.text(Prefs.TRANSLATE_EXCLUDE));
+        query.setText("");
+        settle();
+        assertFalse(((android.widget.CheckedTextView) list.getAdapter().getView(0, null, list)).isChecked());
+        back();
+        String summary = String.format(I18n.locale(), I18n.get(S.SPEED_SELECTED), 3);
+        assertNotNull(find(decor, v -> v instanceof TextView && summary.contentEquals(((TextView) v).getText())));
+        capture("language-feed");
+        tap(S.FEED_LANGUAGES);
+        list = languagesList();
+        for (int i = 1; i <= 3; i++)
+            assertTrue(((android.widget.CheckedTextView) list.getAdapter().getView(i, null, list)).isChecked());
+        capture("language-picker");
+        chooseLanguage(list, 0, null);
+        assertEquals("", Prefs.text(Prefs.FEED_LANGUAGES));
+        assertEquals("ru", FeedLanguages.active().csv);
+        assertTrue(((android.widget.CheckedTextView) list.getAdapter().getView(0, null, list)).isChecked());
+        back();
+        tap(S.FILTER_LANGUAGE);
+        assertNull(label(S.FEED_LANGUAGES));
+        assertFalse(Prefs.restartPending());
+    }
+
+    private View numberChoice(String title) {
+        View row = find(decor, item -> item instanceof TextView && title.contentEquals(((TextView) item).getText()));
+        assertNotNull(title, row);
+        while (!row.isClickable() && row.getParent() instanceof View) row = (View) row.getParent();
+        assertTrue(row.isClickable());
+        return row;
+    }
+
+    @Test public void edgeSpeedPreservesTheSpeedListAndRoundTripsWithTheBackup() throws Exception {
+        assertFalse(Prefs.on(Prefs.BIO_LINKS));
+        assertTrue(Prefs.on(Prefs.EXTRA_GESTURES));
+        String speeds = Prefs.text(Prefs.SPEEDS);
+        boolean keep = Prefs.on(Prefs.REMEMBER_SPEED);
+        tap(S.SECTION_PLAYBACK);
+        tap(S.HOLD_SPEED);
+        assertNotNull(label(S.HOLD_SPEED_DESC));
+        capture("hold-speed");
+        View preset = numberChoice("1,5×");
+        checked(preset, false, "android.widget.RadioButton");
+        assertTrue(preset.performClick());
+        settle();
+        assertEquals(150L, Prefs.number(Prefs.HOLD_SPEED));
+        assertTrue(Prefs.restartPending());
+        assertEquals(speeds, Prefs.text(Prefs.SPEEDS));
+        assertEquals(keep, Prefs.on(Prefs.REMEMBER_SPEED));
+        assertTrue(store.contains(Prefs.HOLD_SPEED));
+        String saved = Prefs.export();
+        tap(S.HOLD_SPEED);
+        checked(numberChoice("1,5×"), true, "android.widget.RadioButton");
+        assertTrue(numberChoice("2× · TikTok").performClick());
+        settle();
+        assertEquals(0L, Prefs.number(Prefs.HOLD_SPEED));
+        assertFalse(Prefs.restartPending());
+        SettingsBackup imported = Prefs.reviewBackup(saved);
+        assertNotNull(imported);
+        assertEquals(1, imported.changes.size());
+        assertEquals(150L, imported.changes.get(Prefs.HOLD_SPEED));
+        assertNull(Prefs.reviewBackup("{\"module\":\"TiktokPatchXposed\",\"hold_speed\":780}"));
+        assertNull(Prefs.reviewBackup("{\"module\":\"TiktokPatchXposed\",\"hold_speed\":1.5}"));
+        tap(S.EXTRA_GESTURES);
+        assertNull(label(S.HOLD_SPEED));
+        assertSame(S.EXTRA_GESTURES, SettingsSearch.prerequisite(S.HOLD_SPEED));
+        tap(S.EXTRA_GESTURES);
+        assertNotNull(label(S.HOLD_SPEED));
+        assertNull(SettingsSearch.prerequisite(S.HOLD_SPEED));
+    }
+
+    @Test public void experimentsShortcutOnlyAppearsAfterOptInAndNeverChangesFlags() {
+        assertNull(label(S.AB_LAB_TITLE));
+        Prefs.set(Prefs.AB_LAB, true);
+        settle();
+        String before = AbLab.snapshot();
+        tap(S.AB_LAB_TITLE);
+        assertNotNull(label(S.AB_LAB_TITLE));
+        back();
+        assertEquals(before, AbLab.snapshot());
+        Prefs.set(Prefs.AB_LAB, false);
+        settle();
+        assertNull(label(S.AB_LAB_TITLE));
+        assertNotNull(label(S.SECTION_LAB));
+    }
+
+    private void inspectLanguageFilter(String suffix) throws Exception {
+        tap(S.SECTION_FEED);
+        assertEquals("de", Prefs.region());
+        assertNotNull(label(S.FILTER_LANGUAGE_HINT));
+        assertNull(label(S.FILTER_LANGUAGE_DESC));
+        assertTrue(row(S.FILTER_LANGUAGE).getContentDescription().toString()
+                .contains(I18n.get(S.FILTER_LANGUAGE_DESC)));
+        details(true);
+        assertNotNull(label(S.FILTER_LANGUAGE_DESC));
+        details(false);
+        checked(row(S.FILTER_LANGUAGE), false, "android.widget.Switch");
+        Map<String, Boolean> before = new HashMap<>(Prefs.switches());
+        tap(S.FILTER_LANGUAGE);
+        checked(row(S.FILTER_LANGUAGE), true, "android.widget.Switch");
+        assertTrue(store.getBoolean(Prefs.FILTER_LANGUAGE, false));
+        assertEquals("ru", FeedLanguages.active().csv);
+        assertFalse(Prefs.restartPending());
+        before.put(Prefs.FILTER_LANGUAGE, true);
+        assertEquals(before, Prefs.switches());
+        capture("language-ru" + suffix);
+        back();
+        tap(S.SECTION_FEED);
+        checked(row(S.FILTER_LANGUAGE), true, "android.widget.Switch");
+        Prefs.setRegion("");
+        settle();
+        assertNotNull(label(S.FEED_LANGUAGES));
+        assertEquals("ru", FeedLanguages.active().csv);
+        Prefs.setRegion("fr");
+        settle();
+        assertEquals("ru", FeedLanguages.active().csv);
+        tap(S.FILTER_LANGUAGE);
+        assertNull(FeedLanguages.active());
+        assertNull(label(S.FEED_LANGUAGES));
+        assertEquals("fr", Prefs.region());
+    }
+
+    @Test public void languageFilterIsIndependentOfSimAndFollowsAppByDefault() throws Exception {
+        inspectLanguageFilter("");
+    }
+
+    @Test public void draggingTheLanguageFilterCommitsOnceAndSurvivesNavigation() {
+        tap(S.SECTION_FEED);
+        View target = row(S.FILTER_LANGUAGE);
+        View control = find(target, v -> v instanceof Toggle);
+        assertNotNull(control);
+        int[] changes = {0};
+        Runnable count = () -> changes[0]++;
+        Prefs.listen(count);
+        try {
+            SettingsGesture.swipe(decor, control, 1, -36);
+            assertEquals(0, changes[0]);
+            assertNull(FeedLanguages.active());
+            // In a paused render loop the scroller advances only when asked to draw a frame.
+            View scroller = target;
+            while (!(scroller instanceof android.widget.ScrollView) && scroller.getParent() instanceof View)
+                scroller = (View) scroller.getParent();
+            assertTrue(scroller instanceof android.widget.ScrollView);
+            for (int frame = 0; frame < 60; frame++) {
+                shadowOf(Looper.getMainLooper()).idleFor(32, TimeUnit.MILLISECONDS);
+                scroller.computeScroll();
+            }
+            Rect visible = new Rect();
+            assertTrue("Switch must be visible after scrolling", control.getGlobalVisibleRect(visible));
+            assertEquals("Switch clipped after scrolling", control.getHeight(), visible.height());
+            SettingsGesture.swipe(decor, control, 22, 0);
+            assertEquals(1, changes[0]);
+            assertTrue(store.getBoolean(Prefs.FILTER_LANGUAGE, false));
+            assertEquals("ru", FeedLanguages.active().csv);
+            checked(target, true, "android.widget.Switch");
+            SettingsGesture.swipe(decor, control, 20, 1);
+            assertEquals(1, changes[0]);
+            back();
+            tap(S.SECTION_FEED);
+            checked(row(S.FILTER_LANGUAGE), true, "android.widget.Switch");
+            SettingsGesture.swipe(decor, label(S.FILTER_LANGUAGE_HINT), 0, 0);
+            assertEquals(2, changes[0]);
+            assertFalse(store.getBoolean(Prefs.FILTER_LANGUAGE, true));
+            assertNull(FeedLanguages.active());
+            assertFalse(Prefs.restartPending());
+        } finally {
+            Prefs.unlisten(count);
+        }
+    }
+
+    @Test public void powerSaverAppliesSwitchStateWithoutWaitingForAnAnimation() {
+        android.os.PowerManager power = activity.getSystemService(android.os.PowerManager.class);
+        boolean previous = power.isPowerSaveMode();
+        try {
+            shadowOf(power).setIsPowerSaveMode(true);
+            controller.pause().stop().restart().start().resume();
+            settle();
+            assertFalse(ModSettingsActivity.motion());
+            tap(S.SECTION_FEED);
+            View target = row(S.FILTER_LANGUAGE);
+            Toggle control = (Toggle) find(target, v -> v instanceof Toggle);
+            assertNotNull(control);
+            assertTrue(target.performClick());
+            checked(target, true, "android.widget.Switch");
+            assertTrue(store.getBoolean(Prefs.FILTER_LANGUAGE, false));
+            Bitmap frame = Bitmap.createBitmap(control.getWidth(), control.getHeight(), Bitmap.Config.ARGB_8888);
+            try {
+                control.draw(new Canvas(frame));
+                int middle = frame.getHeight() / 2;
+                assertEquals(0xFFFFFFFF, frame.getPixel(frame.getWidth() - middle, middle));
+                assertEquals(0xFF20D5EC, frame.getPixel(middle, middle));
+            } finally { frame.recycle(); }
+        } finally {
+            shadowOf(power).setIsPowerSaveMode(previous);
+            controller.pause().stop().restart().start().resume();
+        }
+    }
+
+    @Test @Config(qualifiers = "ru-rRU-w320dp-h640dp-night-xhdpi")
+    public void languageFilterOnCompactDarkScreens() throws Exception {
+        inspectLanguageFilter("-dark");
+    }
+
+    private void inspectNavigation(String suffix) throws Exception {
+        tap(S.SECTION_INTERFACE);
+        S[] names = {S.DIM_TOP_BAR, S.DIM_BOTTOM_BAR, S.HIDE_FRIENDS_TAB, S.HIDE_CREATE_TAB};
+        String[] keys = {Prefs.DIM_TOP_BAR, Prefs.DIM_BOTTOM_BAR, Prefs.HIDE_FRIENDS_TAB, Prefs.HIDE_CREATE_TAB};
+        assertNotNull(label(S.GROUP_NAVIGATION));
+        assertNotNull(label(S.NEW_PROFILE_DESC));
+        assertFalse(Prefs.on(Prefs.NEW_PROFILE));
+        for (int i = 0; i < keys.length; i++) {
+            checked(row(names[i]), false, "android.widget.Switch");
+            Map<String, Boolean> expected = new HashMap<>(Prefs.switches());
+            expected.put(keys[i], true);
+            tap(names[i]);
+            checked(row(names[i]), true, "android.widget.Switch");
+            assertEquals(expected, Prefs.switches());
+            assertTrue(store.getBoolean(keys[i], false));
+            assertFalse(Prefs.restartPending());
+            if (i == 1 || i == 2) tap(names[i]);
+        }
+        TextView heading = label(S.GROUP_NAVIGATION);
+        View parent = heading;
+        while (!(parent instanceof android.widget.ScrollView) && parent.getParent() instanceof View) {
+            parent = (View) parent.getParent();
+        }
+        assertTrue(parent instanceof android.widget.ScrollView);
+        Rect start = new Rect();
+        heading.getDrawingRect(start);
+        ((android.widget.ScrollView) parent).offsetDescendantRectToMyCoords(heading, start);
+        parent.scrollTo(0, start.top - parent.getPaddingTop() + Math.round(6 * activity.getResources().getDisplayMetrics().density));
+        settle();
+        capture("navigation-ru" + suffix);
+        back();
+        tap(S.SECTION_INTERFACE);
+        for (int i = 0; i < names.length; i++) checked(row(names[i]), i == 0 || i == 3, "android.widget.Switch");
+        isolated(S.NEW_PROFILE, Prefs.NEW_PROFILE);
+    }
+
+    @Test public void navigationChangesWithoutRestartInLightMode() throws Exception {
+        inspectNavigation("");
+    }
+
+    @Test @Config(qualifiers = "ru-rRU-w320dp-h640dp-night-xhdpi")
+    public void navigationRemainsIndependentOnCompactDarkScreens() throws Exception {
+        inspectNavigation("-dark");
     }
 
     @Test public void theSeparateTripleSpeedSwitchKeepsTheCustomSpeedList() {

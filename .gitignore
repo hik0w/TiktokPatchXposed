@@ -20,6 +20,9 @@ local.properties
 # Signing keys must never be committed
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.dpapi
 keystore.properties
 
 # Built packages and logs

@@ -24,6 +24,11 @@ public final class ModuleMain extends XposedModule {
     }
 
     private final class Modern implements Hooks.Backend {
+        @Override public String framework() {
+            return getFrameworkName() + " " + getFrameworkVersion() + " (" + getFrameworkVersionCode()
+                    + "), libxposed API " + getApiVersion();
+        }
+
         @Override public void hook(Member target, Hooks.Hook hook) {
             // Errors in the module's own callbacks are caught in Hooks; what still escapes is either the
             // original method's exception or one a hook throws on purpose, and both must reach the caller.

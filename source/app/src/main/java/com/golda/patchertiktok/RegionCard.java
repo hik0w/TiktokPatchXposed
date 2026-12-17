@@ -60,9 +60,17 @@ final class RegionCard {
     }
 
     static void attach(TextView label, String region, Object user, Object aweme, Object comment) {
-        if (label == null || code(region) == null || !Prefs.on(Prefs.REGION_DETAILS)) return;
+        if (label == null) return;
+        if (code(region) == null || !Prefs.on(Prefs.REGION_DETAILS)) {
+            clear(label);
+            return;
+        }
         Hooks.setExtra(label, SOURCE, new Source(code(region), user, aweme, comment));
         listen(label);
+    }
+
+    static void clear(TextView label) {
+        if (Hooks.getExtra(label, SOURCE) != null) Hooks.setExtra(label, SOURCE, null);
     }
 
     private static void listen(TextView label) {
@@ -166,9 +174,9 @@ final class RegionCard {
 
     private static List<Entry> entries(Source source, Object user, Object aweme, Object comment, Locale locale) {
         List<Entry> entries = new ArrayList<>();
-        String own = code(text(user, "getRegion"));
+        String own = code(PostRegion.creator(user));
         if (own == null && comment != null) own = code(AuthorRegion.seen(text(user, "getUniqueId")));
-        String video = code(text(aweme, "getRegion"));
+        String video = code(PostRegion.video(aweme));
         if (own == null && !source.region.equals(video)) own = source.region;
         region(entries, I18n.S.RI_REGION, own, locale);
         language(entries, I18n.S.RI_LANGUAGE, text(user, "getLanguage"), Glyph.Kind.GLOBE, locale);
@@ -236,7 +244,7 @@ final class RegionCard {
                 DownloadSheet.VIDEO_TILE, flag, title));
     }
 
-    private static void copy(Context context, String value) {
+    static void copy(Context context, String value) {
         ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard == null || value == null) return;
         clipboard.setPrimaryClip(ClipData.newPlainText("TiktokPatchXposed", value));

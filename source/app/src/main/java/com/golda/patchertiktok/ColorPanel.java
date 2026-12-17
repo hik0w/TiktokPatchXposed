@@ -1,7 +1,6 @@
 package com.golda.patchertiktok;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -24,19 +23,15 @@ final class ColorPanel extends View {
     /** Below these the settings palette treats a color as "no accent" (see {@link Palette#settings}). */
     static final float MIN_SATURATION = 0.3f;
     static final float MIN_VALUE = 0.42f;
-    private static final int GRID_W = 48;
-    private static final int GRID_H = 32;
-
     private final float density;
     private final float[] hsv = {0f, 1f, 1f};
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final float[] hue = {0f, 1f, 1f};
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF square = new RectF();
     private final RectF strip = new RectF();
     private final int corner;
-    private Bitmap plane;
-    private float planeHue = -1f;
-    private LinearGradient hues;
+    private LinearGradient saturation, brightness, hues;
     private Listener listener;
     /** 0 = nothing, 1 = square, 2 = hue strip. */
     private int dragging;
@@ -48,9 +43,7 @@ final class ColorPanel extends View {
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(2.5f * density);
         ring.setColor(0xFFFFFFFF);
-        ring.setShadowLayer(3 * density, 0, 0, 0x55000000);
-        setLayerType(LAYER_TYPE_SOFTWARE, null);
-        setContentDescription("Color");
+        setContentDescription(I18n.get(I18n.S.ACCENT_PICK));
     }
 
     void setListener(Listener listener) { this.listener = listener; }
@@ -75,20 +68,26 @@ final class ColorPanel extends View {
         square.set(knob, knob, w - knob, w * 0.62f);
         float top = square.bottom + 20 * density;
         strip.set(knob, top, w - knob, top + 14 * density);
-        int[] colors = new int[7];
-        for (int i = 0; i < 7; i++) colors[i] = Color.HSVToColor(new float[]{i * 60f % 360f, 1f, 1f});
-        colors[6] = colors[0];
+        // HSV at a fixed hue is white mixed into the hue, then dimmed toward black.
+        // The two masks depend only on size. Dragging no longer rebuilds a bitmap.
+        saturation = new LinearGradient(square.left, 0, square.right, 0,
+                Color.argb(Math.round(255 * (1f - MIN_SATURATION)), 255, 255, 255),
+                0x00FFFFFF, Shader.TileMode.CLAMP);
+        brightness = new LinearGradient(0, square.top, 0, square.bottom, Color.TRANSPARENT,
+                Color.argb(Math.round(255 * (1f - MIN_VALUE)), 0, 0, 0), Shader.TileMode.CLAMP);
+        int[] colors = {Color.RED, Color.YELLOW, Color.GREEN, Color.CYAN, Color.BLUE, Color.MAGENTA, Color.RED};
         hues = new LinearGradient(strip.left, 0, strip.right, 0, colors, null, Shader.TileMode.CLAMP);
     }
 
     @Override protected void onDraw(Canvas canvas) {
-        if (plane == null || planeHue != hsv[0]) buildPlane();
-        canvas.save();
-        android.graphics.Path clip = new android.graphics.Path();
-        clip.addRoundRect(square, corner, corner, android.graphics.Path.Direction.CW);
-        canvas.clipPath(clip);
-        canvas.drawBitmap(plane, null, square, paint);
-        canvas.restore();
+        hue[0] = hsv[0];
+        int hueColor = Color.HSVToColor(hue);
+        paint.setColor(hueColor);
+        canvas.drawRoundRect(square, corner, corner, paint);
+        paint.setShader(saturation);
+        canvas.drawRoundRect(square, corner, corner, paint);
+        paint.setShader(brightness);
+        canvas.drawRoundRect(square, corner, corner, paint);
 
         paint.setShader(hues);
         float radius = strip.height() / 2f;
@@ -99,30 +98,22 @@ final class ColorPanel extends View {
         float y = square.top + (1f - (hsv[2] - MIN_VALUE) / (1f - MIN_VALUE)) * square.height();
         knob(canvas, x, y, Color.HSVToColor(hsv));
         float hx = strip.left + hsv[0] / 360f * strip.width();
-        knob(canvas, hx, strip.centerY(), Color.HSVToColor(new float[]{hsv[0], 1f, 1f}));
+        knob(canvas, hx, strip.centerY(), hueColor);
     }
 
     private void knob(Canvas canvas, float x, float y, int fill) {
         float radius = 10 * density;
+        paint.setColor(0x33000000);
+        canvas.drawCircle(x, y, radius + 2 * density, paint);
         paint.setColor(fill);
         canvas.drawCircle(x, y, radius, paint);
         canvas.drawCircle(x, y, radius, ring);
     }
 
-    /** A small grid of the square's colors, stretched with filtering: smooth and cheap. */
-    private void buildPlane() {
-        if (plane == null) plane = Bitmap.createBitmap(GRID_W, GRID_H, Bitmap.Config.ARGB_8888);
-        int[] pixels = new int[GRID_W * GRID_H];
-        float[] cell = {hsv[0], 0f, 0f};
-        for (int row = 0; row < GRID_H; row++) {
-            cell[2] = 1f - row / (float) (GRID_H - 1) * (1f - MIN_VALUE);
-            for (int column = 0; column < GRID_W; column++) {
-                cell[1] = MIN_SATURATION + column / (float) (GRID_W - 1) * (1f - MIN_SATURATION);
-                pixels[row * GRID_W + column] = Color.HSVToColor(cell);
-            }
-        }
-        plane.setPixels(pixels, 0, GRID_W, 0, 0, GRID_W, GRID_H);
-        planeHue = hsv[0];
+    @Override public boolean performClick() {
+        super.performClick();
+        if (listener != null) listener.onColor(color(), true);
+        return true;
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
@@ -147,8 +138,10 @@ final class ColorPanel extends View {
                 if (listener != null) listener.onColor(color(), false);
                 return true;
             case MotionEvent.ACTION_UP:
+                if (dragging != 0) performClick();
+                dragging = 0;
+                return true;
             case MotionEvent.ACTION_CANCEL:
-                if (dragging != 0 && listener != null) listener.onColor(color(), true);
                 dragging = 0;
                 return true;
             default:

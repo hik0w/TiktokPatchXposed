@@ -1,8 +1,6 @@
 package com.golda.patchertiktok;
 
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
 
 /**
  * What a video is, read from TikTok's own (unobfuscated) video model: paid or shop content,
@@ -43,38 +41,36 @@ final class ContentFilter {
         return false;
     }
 
-    static boolean hiddenByRules(Object aweme, FilterRules rules) {
-        if (aweme == null || rules.isEmpty()) return false;
-        long likes = -1;
-        long views = -1;
-        Object statistics = Reflect.call(aweme, "getStatistics");
-        if (statistics != null) {
-            likes = number(Reflect.call(statistics, "getDiggCount"));
-            views = number(Reflect.call(statistics, "getPlayCount"));
+    enum Match { KEEP, HIDE, BLOCK_COUNTRY }
+
+    /** Country exclusions must win even if a soft rule (age, likes, etc.) also matches. */
+    static Match match(Object aweme, FilterRules rules) {
+        if (aweme == null) return Match.KEEP;
+        boolean countries = rules.hasCountries();
+        Object author = countries ? PostRegion.author(aweme) : null;
+        if (countries && PostRegion.blocked(aweme, author, rules)) return Match.BLOCK_COUNTRY;
+        // Every model lookup is a host call. Only read data required by an active rule.
+        if (rules.minLikes > 0 || rules.minViews > 0) {
+            Object statistics = Reflect.call(aweme, "getStatistics");
+            if (statistics != null) {
+                if (rules.minLikes > 0 && rules.hidesLikes(number(Reflect.call(statistics, "getDiggCount")))) return Match.HIDE;
+                if (rules.minViews > 0 && rules.hidesViews(number(Reflect.call(statistics, "getPlayCount")))) return Match.HIDE;
+            }
         }
-        Object author = Reflect.call(aweme, "getAuthor");
-        if (rules.hasCountries() && rules.hidesCountry(region(author, aweme))) return true;
-        String username = author == null ? null : string(Reflect.call(author, "getUniqueId"));
-        String nickname = author == null ? null : string(Reflect.call(author, "getNickname"));
-        return rules.hides(string(Reflect.call(aweme, "getDesc")), hashtags(aweme), username, nickname, likes, views);
-    }
-
-    /** The author's region, or the video's when the author has none, as the country flag shows it. */
-    private static String region(Object author, Object aweme) {
-        String region = author == null ? null : string(Reflect.call(author, "getRegion"));
-        if (region == null || region.length() != 2) region = string(Reflect.call(aweme, "getRegion"));
-        return region;
-    }
-
-    private static List<String> hashtags(Object aweme) {
-        List<String> tags = new ArrayList<>();
+        if (rules.hasAuthors()) {
+            if (!countries) author = PostRegion.author(aweme);
+            if (author != null && (rules.hidesAuthor(string(Reflect.call(author, "getUniqueId")))
+                    || rules.hidesAuthor(string(Reflect.call(author, "getNickname"))))) return Match.HIDE;
+        }
+        if (!rules.hasWords()) return Match.KEEP;
+        if (rules.hidesDescription(string(Reflect.call(aweme, "getDesc")))) return Match.HIDE;
         Object extras = Reflect.call(aweme, "getTextExtra");
-        if (!(extras instanceof Collection)) return tags;
-        for (Object extra : (Collection<?>) extras) {
-            String tag = string(Reflect.call(extra, "getHashTagName"));
-            if (tag != null && !tag.isEmpty()) tags.add(tag);
+        if (extras instanceof Collection) {
+            for (Object extra : (Collection<?>) extras) {
+                if (rules.hidesHashtag(string(Reflect.call(extra, "getHashTagName")))) return Match.HIDE;
+            }
         }
-        return tags;
+        return Match.KEEP;
     }
 
     /**

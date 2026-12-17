@@ -37,6 +37,7 @@ final class MediaDownload {
 
     static boolean save(Context context, DownloadModels.Item item, DownloadName.Info info, String batch, int index,
             int count, long now) {
+        if (Build.VERSION.SDK_INT < 29) return false;
         for (String url : item.urls) {
             try {
                 saveUrl(context.getContentResolver(), item, url, info, batch, index, count, now);
@@ -92,16 +93,26 @@ final class MediaDownload {
         }
     }
 
+    static HttpURLConnection openThumbnail(String address) throws IOException {
+        return open(address, true);
+    }
+
     private static HttpURLConnection open(String address) throws IOException {
+        return open(address, false);
+    }
+
+    private static HttpURLConnection open(String address, boolean thumbnail) throws IOException {
         String current = address;
         for (int hop = 0; hop <= 5; hop++) {
-            if (!DownloadFormat.webUrl(current)) throw new IOException("Unsupported URL");
+            if (!DownloadFormat.webUrl(current) || (thumbnail && (!current.regionMatches(true, 0, "https://", 0, 8)
+                    || Thread.currentThread().isInterrupted()))) throw new IOException("Unsupported URL");
             HttpURLConnection connection = (HttpURLConnection) new URL(current).openConnection();
             boolean accepted = false;
             try {
                 connection.setInstanceFollowRedirects(false);
-                connection.setConnectTimeout(12_000);
-                connection.setReadTimeout(20_000);
+                if (thumbnail) connection.setUseCaches(false);
+                connection.setConnectTimeout(thumbnail ? 3200 : 12_000);
+                connection.setReadTimeout(thumbnail ? 4000 : 20_000);
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 connection.setRequestProperty("User-Agent", "Mozilla/5.0");
                 int status = connection.getResponseCode();

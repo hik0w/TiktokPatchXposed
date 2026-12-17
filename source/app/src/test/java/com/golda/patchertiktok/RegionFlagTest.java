@@ -8,6 +8,9 @@ public class RegionFlagTest {
     @Test public void buildsFlagsFromCountryCodes() {
         assertEquals("🇩🇪", RegionFlag.of("de"));
         assertEquals(null, RegionFlag.of("D1"));
+        assertEquals(null, RegionFlag.of("ßa"));
+        assertEquals(null, RegionFlag.of("ẞA"));
+        assertEquals(null, RegionFlag.of("ıT"));
     }
 
     @Test public void replacesTheFlagAddedBefore() {

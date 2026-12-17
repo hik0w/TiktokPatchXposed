@@ -58,16 +58,18 @@ final class AuthorRegion {
             if (!"onRenderFirstFrame".equals(method.getName()) || method.getReturnType() != void.class) continue;
             Hooks.hook(method, new Hooks.Hook() {
                 @Override protected void after(Hooks.Call param) {
-                    if (Prefs.on(Prefs.AUTHOR_REGION)) show(param.thisObject);
+                    if (Prefs.on(Prefs.AUTHOR_REGION) || Prefs.on(Prefs.EXACT_TIME) || Prefs.on(Prefs.VIDEO_INFO))
+                        show(param.thisObject);
                 }
             });
             hooks++;
         }
+        if (pager == null || hooks == 0) RuntimeLog.log("author region unavailable: feed binding not found");
         RuntimeLog.log("author region: hooks=" + hooks);
     }
 
     private static boolean profileWanted() {
-        return Prefs.on(Prefs.AUTHOR_REGION) || Prefs.on(Prefs.ACCOUNT_DATE);
+        return Prefs.on(Prefs.AUTHOR_REGION) || Prefs.on(Prefs.ACCOUNT_DATE) || Prefs.on(Prefs.COPY_PROFILE);
     }
 
     private static int id(View view) {
@@ -80,8 +82,8 @@ final class AuthorRegion {
 
     /**
      * Puts {@code flag} at the end of the label. TikTok reuses labels for other videos and users, so
-     * when it writes new text the flag is dropped, unless {@code owner} (a user's name) is still in
-     * it: then the flag belongs to that text and comes back. A null flag removes ours.
+     * when it writes new text the flag is dropped, unless the name still matches {@code owner}
+     * exactly: then the flag belongs to that text and comes back. A null flag removes ours.
      */
     private static void pin(TextView label, String flag, String owner) {
         Hooks.setExtra(label, FLAG, flag);
@@ -104,7 +106,13 @@ final class AuthorRegion {
                 private void guardedAfterTextChanged(android.text.Editable text) {
                     // Our own write is not news.
                     if (label.getText().toString().equals(Hooks.getExtra(label, WRITTEN))) return;
-                    if (Hooks.getExtra(label, OWNER) == null) Hooks.setExtra(label, FLAG, null);
+                    if (Hooks.getExtra(label, OWNER) == null) {
+                        // A new 48.x date bind may already contain the new post's flag. Preserve
+                        // that suffix only on the date label. Never restore the previous one.
+                        String value = text.toString();
+                        int at = label.getId() == dateId ? RegionFlag.at(value) : -1;
+                        Hooks.setExtra(label, FLAG, at < 0 ? null : value.substring(at));
+                    }
                     label.post(Safe.run("author region", () -> refresh(label)));
                 }
             });
@@ -112,18 +120,29 @@ final class AuthorRegion {
         refresh(label);
     }
 
+    // Profiles can end in a real flag chosen by the author. Only trim our own marked text.
+    private static int originalEnd(CharSequence text, boolean profile) {
+        if (profile) return FeedAuthorLabel.originalEnd(text);
+        // Inline date binds in TikTok 48 carry a plain-text flag from ExactTime.
+        int at = RegionFlag.at(text.toString());
+        return at < 0 ? text.length() : at - 1;
+    }
+
     private static void refresh(TextView label) {
         Object flag = Hooks.getExtra(label, FLAG);
         Object owner = Hooks.getExtra(label, OWNER);
         CharSequence text = label.getText();
         if (text == null) return;
-        String shown = text.toString();
-        String plain = RegionFlag.without(shown);
-        boolean wanted = flag instanceof String && Prefs.on(Prefs.AUTHOR_REGION) && !plain.isEmpty()
-                && (owner == null || plain.contains((String) owner));
-        String result = wanted ? plain + " " + flag : plain;
-        if (result.equals(shown)) return;
-        Hooks.setExtra(label, WRITTEN, result);
+        int end = originalEnd(text, owner != null);
+        boolean matches = owner == null || FeedAuthorLabel.matches(text, 0, end, (String) owner);
+        boolean wanted = matches && flag instanceof String && end > 0 && Prefs.on(Prefs.AUTHOR_REGION);
+        if (!wanted) RegionCard.clear(label);
+        if (end == text.length() && !wanted) return;
+        String suffix = wanted ? " " + flag : "";
+        if (end + suffix.length() == text.length()
+                && android.text.TextUtils.regionMatches(text, end, suffix, 0, suffix.length())) return;
+        android.text.SpannableStringBuilder result = FeedAuthorLabel.withSuffix(text, end, suffix);
+        Hooks.setExtra(label, WRITTEN, result.toString());
         label.setText(result);
     }
 
@@ -198,42 +217,55 @@ final class AuthorRegion {
         remember(handle, region);
         CharSequence text = name.getText();
         if (text == null || text.length() == 0) return;
-        String shown = text.toString();
+        int end = originalEnd(text, true);
         String owner = null;
-        if (handle instanceof String && !((String) handle).isEmpty() && shown.contains((String) handle)) owner = (String) handle;
-        else if (nickname instanceof String && !((String) nickname).isEmpty() && shown.contains((String) nickname)) owner = (String) nickname;
+        if (handle instanceof String && FeedAuthorLabel.matches(text, 0, end, (String) handle)) owner = (String) handle;
+        else if (nickname instanceof String && FeedAuthorLabel.matches(text, 0, end, (String) nickname)) owner = (String) nickname;
         if (owner == null) return;
         AccountDate.show(name, user);
+        ProfileCopy.attachName(name, user);
         String flag = Prefs.on(Prefs.AUTHOR_REGION) ? RegionFlag.of(region) : null;
-        if (flag != null) {
-            RegionCard.attach(name, region, user, null, null);
-            pin(name, flag, owner);
-        }
+        if (flag != null) RegionCard.attach(name, region, user, null, null);
+        else RegionCard.clear(name);
+        if (flag != null || Hooks.getExtra(name, WATCHED) != null) pin(name, flag, owner);
     }
 
-    private static String userRegion(Object user) {
-        for (String getter : new String[]{"getRegion", "getIsoCountryCode", "getCountry"}) {
-            Object value = Reflect.call(user, getter);
-            if (value instanceof String && ((String) value).length() == 2) return (String) value;
-        }
-        for (String field : new String[]{"region", "isoCountryCode", "country"}) {
-            Object value = Reflect.get(user, field);
-            if (value instanceof String && ((String) value).length() == 2) return (String) value;
-        }
-        return null;
-    }
+    static String userRegion(Object user) { return PostRegion.creator(user); }
 
     private static void show(Object panel) {
         Object activity = Reflect.call(panel, "getActivity");
         if (!(activity instanceof Activity) || pager == null) return;
         View root = ((Activity) activity).getWindow().getDecorView();
-        if (id(root) < 0) return;
+        id(root);
         // Now if the label is already bound, and once more after the pending layout pass.
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) mark(panel, false);
-        root.post(Safe.run("author region", () -> mark(panel, true)));
+        if (Prefs.on(Prefs.AUTHOR_REGION) && dateId > 0
+                && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) mark(panel, false);
+        root.post(Safe.run("author region", () -> {
+            TextView date = mark(panel, true);
+            if (Prefs.on(Prefs.VIDEO_INFO) && dateId > 0) {
+                // A cold start can present a cached frame before its author row exists.
+                // Retry only for the same post when the first label is missing or recycled.
+                Object post = currentPost(panel);
+                if (post != null) verifyDate(root, panel, post, date, false);
+            }
+        }));
     }
 
-    private static void mark(Object panel, boolean laidOut) {
+    private static Object currentPost(Object panel) {
+        try { return currentAweme.invoke(panel); }
+        catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) { return null; }
+    }
+
+    private static void verifyDate(View root, Object panel, Object post, TextView label, boolean last) {
+        root.postDelayed(Safe.run("video info", () -> {
+            if (!Prefs.on(Prefs.VIDEO_INFO) || !root.isAttachedToWindow()
+                    || currentPost(panel) != post || VideoInfoTap.boundTo(label, post)) return;
+            TextView date = mark(panel, true);
+            if (!last && !VideoInfoTap.boundTo(date, post)) verifyDate(root, panel, post, date, true);
+        }), last ? 770 : 250);
+    }
+
+    private static TextView mark(Object panel, boolean laidOut) {
         // Read the video again when drawing: the pager may have moved on since the event.
         Object aweme;
         Object feed;
@@ -241,60 +273,49 @@ final class AuthorRegion {
             aweme = currentAweme.invoke(panel);
             feed = pager.invoke(panel);
         } catch (Throwable error) {
-            return;
+            return null;
         }
-        String code = region(aweme);
-        String flag = RegionFlag.of(code);
-        // Only the feed's own pages: comments use the same date label id.
-        if (flag == null || !(feed instanceof View)) return;
-        Object author = Reflect.call(aweme, "getAuthor");
-        TextView label = visibleLabel((View) feed);
+        if (!(feed instanceof View) || aweme == null) return null;
+        View pages = (View) feed;
+        // A visible placeholder or a missing resource is not a date. Never treat NO_ID as
+        // a real id: most labels, captions and buttons also have NO_ID.
+        TextView label = dateId > 0 ? visibleLabel(pages) : null;
+        if (label == null && !laidOut) return null;
+        Object author = PostRegion.author(aweme);
+        String code = Prefs.on(Prefs.AUTHOR_REGION) ? region(aweme, author) : null;
         if (label != null) {
-            RegionCard.attach(label, code, author, aweme, null);
-            pin(label, flag, null);
-            return;
-        }
-        if (!laidOut) return;
-        // Some TikTok versions and videos show no date line (#21): the author's name takes the flag.
-        for (String getter : new String[]{"getNickname", "getUniqueId"}) {
-            Object value = Reflect.call(author, getter);
-            String name = value instanceof String ? ((String) value).trim() : "";
-            if (name.isEmpty()) continue;
-            TextView shown = visibleName((View) feed, name);
-            if (shown == null) continue;
-            RegionCard.attach(shown, code, author, aweme, null);
-            pin(shown, flag, name);
-            return;
-        }
-    }
-
-    /** The label showing just this author's name, optionally with @, on the item fully on screen. */
-    private static TextView visibleName(View view, String name) {
-        if (view.getVisibility() != View.VISIBLE) return null;
-        if (view instanceof TextView) {
-            CharSequence text = ((TextView) view).getText();
-            String shown = text == null ? "" : RegionFlag.without(text.toString()).trim();
-            if (!shown.equals(name) && !shown.equals("@" + name)) return null;
-            Rect rect = new Rect();
-            return view.getGlobalVisibleRect(rect) && rect.height() > 0 ? (TextView) view : null;
-        }
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int index = 0; index < group.getChildCount(); index++) {
-                TextView found = visibleName(group.getChildAt(index), name);
-                if (found != null) return found;
+            FeedAuthorLabel.clear(pages);
+            if (code != null) {
+                RegionCard.attach(label, code, author, aweme, null);
+                pin(label, RegionFlag.of(code), null);
+            } else if (Hooks.getExtra(label, WATCHED) != null) {
+                RegionCard.clear(label);
+                pin(label, null, null);
             }
+            if (laidOut && Prefs.on(Prefs.VIDEO_INFO)) VideoInfoTap.bind(label, panel, currentAweme, aweme);
+            return label;
         }
+        // Some layouts omit the date altogether (#21). Decorate the matching author only,
+        // once layout has settled. A real time or counter above always keeps its own slot.
+        long created = Prefs.on(Prefs.EXACT_TIME)
+                ? FeedDate.millis(Reflect.call(aweme, "getCreateTime"), System.currentTimeMillis()) : 0;
+        FeedAuthorLabel.show(pages, author, aweme, code, created == 0 ? null : ExactTime.format(created));
         return null;
     }
 
-    private static String region(Object aweme) {
-        Object author = Reflect.call(aweme, "getAuthor");
-        Object region = Reflect.call(author, "getRegion");
-        if (!(region instanceof String) || ((String) region).length() != 2) region = Reflect.call(aweme, "getRegion");
-        if (!(region instanceof String)) return null;
-        remember(Reflect.call(author, "getUniqueId"), (String) region);
-        return (String) region;
+    static String region(Object aweme) {
+        return region(aweme, PostRegion.author(aweme));
+    }
+
+    private static String region(Object aweme, Object author) {
+        String code = userRegion(author);
+        if (RegionFlag.valid(code)) {
+            remember(Reflect.call(author, "getUniqueId"), code);
+            return code;
+        }
+        // The publish region is a fallback for this post only. It must not be used as
+        // the person's country when the same handle appears in another video's comments.
+        return PostRegion.video(aweme);
     }
 
     /** Countries of people seen in the feed or on their profile, by @handle: comments carry none. */
@@ -303,7 +324,7 @@ final class AuthorRegion {
     };
 
     private static void remember(Object handle, String region) {
-        if (!(handle instanceof String) || ((String) handle).isEmpty() || region == null || region.length() != 2) return;
+        if (!(handle instanceof String) || ((String) handle).isEmpty() || !RegionFlag.valid(region)) return;
         synchronized (SEEN) {
             SEEN.put((String) handle, region);
         }
@@ -319,8 +340,9 @@ final class AuthorRegion {
 
     /** The date label of the item that is fully on screen; others in the pager are off screen. */
     private static TextView visibleLabel(View view) {
-        if (view.getVisibility() != View.VISIBLE) return null;
+        if (view.getVisibility() != View.VISIBLE || view.getAlpha() == 0f) return null;
         if (view.getId() == dateId && view instanceof TextView) {
+            if (!FeedDate.hasContent(((TextView) view).getText())) return null;
             Rect rect = new Rect();
             return view.getGlobalVisibleRect(rect) && rect.height() > 0 ? (TextView) view : null;
         }

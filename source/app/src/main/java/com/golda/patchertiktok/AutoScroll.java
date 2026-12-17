@@ -56,6 +56,13 @@ final class AutoScroll {
     /** The feed panel that last showed a video, For You included. */
     private static WeakReference<Object> shown = new WeakReference<>(null);
 
+    /** Reuse the existing first-frame observer when a comment photo covers the feed. */
+    static Object visiblePanel() { return shown.get(); }
+
+    static Object visiblePost(Object feedPanel) {
+        return feedPanel == null || currentAweme == null ? null : invoke(currentAweme, feedPanel);
+    }
+
     private AutoScroll() { }
 
     static void install(ClassLoader loader) {
@@ -262,7 +269,7 @@ final class AutoScroll {
         ImageView icon = new ImageView(anchor.getContext());
         icon.setImageDrawable(new Glyph(Glyph.Kind.SCROLL, color, Math.round(24 * density)));
         LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(Math.round(24 * density), Math.round(24 * density));
-        iconParams.rightMargin = Math.round(12 * density);
+        iconParams.setMarginEnd(Math.round(12 * density));
         line.addView(icon, iconParams);
 
         TextView title = new TextView(anchor.getContext());
@@ -279,6 +286,8 @@ final class AutoScroll {
         String key = shownPanel == null ? Prefs.AUTO_SCROLL : key(shownPanel);
         toggle.setChecked(Prefs.on(key), false);
         line.addView(toggle);
+        line.setContentDescription(title.getText());
+        toggle.bind(line);
         line.setOnClickListener(Safe.click("auto-scroll switch", view -> {
             boolean on = !Prefs.on(key);
             Prefs.set(key, on);

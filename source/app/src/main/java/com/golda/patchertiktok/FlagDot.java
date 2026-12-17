@@ -10,10 +10,11 @@ import android.graphics.drawable.Drawable;
 
 /** A country flag cropped to a small circle: the flag emoji drawn oversized and clipped. */
 final class FlagDot extends Drawable {
-    private final String emoji;
+    private String emoji;
     private final int size;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path circle = new Path();
+    private final float baselineOffset;
 
     FlagDot(String emoji, int size) {
         this.emoji = emoji;
@@ -21,18 +22,26 @@ final class FlagDot extends Drawable {
         // Emoji flags are wider than tall and have a margin; this size makes the flag cover the circle.
         paint.setTextSize(size * 1.6f);
         paint.setTextAlign(Paint.Align.CENTER);
+        baselineOffset = -(paint.ascent() + paint.descent()) / 2f;
         setBounds(0, 0, size, size);
+    }
+
+    void setEmoji(String value) {
+        if (value.equals(emoji)) return;
+        emoji = value;
+        invalidateSelf();
+    }
+
+    @Override protected void onBoundsChange(Rect bounds) {
+        circle.reset();
+        circle.addCircle(bounds.exactCenterX(), bounds.exactCenterY(), bounds.width() / 2f, Path.Direction.CW);
     }
 
     @Override public void draw(Canvas canvas) {
         Rect bounds = getBounds();
-        circle.reset();
-        circle.addCircle(bounds.exactCenterX(), bounds.exactCenterY(), bounds.width() / 2f, Path.Direction.CW);
         canvas.save();
         canvas.clipPath(circle);
-        Paint.FontMetrics metrics = paint.getFontMetrics();
-        float baseline = bounds.exactCenterY() - (metrics.ascent + metrics.descent) / 2f;
-        canvas.drawText(emoji, bounds.exactCenterX(), baseline, paint);
+        canvas.drawText(emoji, bounds.exactCenterX(), bounds.exactCenterY() + baselineOffset, paint);
         canvas.restore();
     }
 

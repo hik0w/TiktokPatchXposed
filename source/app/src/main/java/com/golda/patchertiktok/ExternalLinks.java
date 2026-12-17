@@ -82,28 +82,7 @@ final class ExternalLinks {
                     if (component == null || !context.getPackageName().equals(component.getPackageName())
                             || !isBrowser(component.getClassName(), browsers)) return;
                     String url = destination(intent, spark);
-                    if (!isExternalUrl(url)) return;
-                    Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                    browser.addCategory(Intent.CATEGORY_BROWSABLE);
-                    browser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    // A hostless probe selects the browser's general https handler.
-                    try {
-                        Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://"));
-                        probe.addCategory(Intent.CATEGORY_BROWSABLE);
-                        ResolveInfo resolved = context.getPackageManager().resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY);
-                        if (resolved != null && resolved.activityInfo != null
-                                && !"android".equals(resolved.activityInfo.packageName)
-                                && !context.getPackageName().equals(resolved.activityInfo.packageName)) {
-                            browser.setPackage(resolved.activityInfo.packageName);
-                        }
-                    } catch (Throwable ignored) { }
-                    REDIRECTING.set(Boolean.TRUE);
-                    try {
-                        context.startActivity(browser);
-                        param.setResult(null);
-                    } finally {
-                        REDIRECTING.remove();
-                    }
+                    if (openBrowser(context, url)) param.setResult(null);
                 } catch (Throwable ignored) { }
             }
         };
@@ -122,6 +101,36 @@ final class ExternalLinks {
         }
         RuntimeLog.log("external browser: activities=" + browsers.size() + " hooks=" + hooks
                 + " sparkLookup=" + (spark != null) + " bio=" + bio + (hooks == 0 ? " (unavailable)" : ""));
+    }
+
+    /** Shared by the automatic hand-off and the explicit action on profile text. */
+    static boolean openBrowser(Context context, String url) {
+        if (context == null || !isExternalUrl(url) || Boolean.TRUE.equals(REDIRECTING.get())) return false;
+        try {
+            Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            browser.addCategory(Intent.CATEGORY_BROWSABLE);
+            browser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // Resolve the general browser independently of any app registered just for this domain.
+            try {
+                Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://"));
+                probe.addCategory(Intent.CATEGORY_BROWSABLE);
+                ResolveInfo resolved = context.getPackageManager().resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY);
+                if (resolved != null && resolved.activityInfo != null
+                        && !"android".equals(resolved.activityInfo.packageName)
+                        && !context.getPackageName().equals(resolved.activityInfo.packageName)) {
+                    browser.setPackage(resolved.activityInfo.packageName);
+                }
+            } catch (RuntimeException ignored) { }
+            REDIRECTING.set(Boolean.TRUE);
+            try {
+                context.startActivity(browser);
+                return true;
+            } finally {
+                REDIRECTING.remove();
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            return false;
+        }
     }
 
     /** TikTok's web containers: the known activities and any other screen of its Spark web framework. */

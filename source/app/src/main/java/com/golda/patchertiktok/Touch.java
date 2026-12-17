@@ -60,6 +60,8 @@ final class Touch {
 
     static boolean pressing() { return pressing; }
 
+    static long lastDown() { return downAt; }
+
     static float x() { return downX; }
 
     static float y() { return downY; }

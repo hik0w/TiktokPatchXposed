@@ -45,6 +45,8 @@ final class BugReport {
         out.append("Android: ").append(Build.VERSION.RELEASE).append(" (SDK ").append(Build.VERSION.SDK_INT).append("), ")
                 .append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
         out.append("Framework: ").append(Hooks.backendName()).append('\n');
+        out.append("Startup mode: ").append(SafeMode.active() ? "recovery" : "normal").append('\n');
+        out.append("Restart pending: ").append(Prefs.restartPending()).append('\n');
         ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         Runtime runtime = Runtime.getRuntime();
         out.append("Memory: heap ").append(runtime.maxMemory() >> 20).append(" MB max, ")
@@ -55,12 +57,16 @@ final class BugReport {
 
         out.append("\n--- Switches on\n");
         StringBuilder on = new StringBuilder();
-        for (Map.Entry<String, Boolean> entry : Prefs.switches().entrySet()) {
+        for (Map.Entry<String, Boolean> entry : new java.util.TreeMap<>(Prefs.switches()).entrySet()) {
             if (entry.getValue()) on.append(on.length() == 0 ? "" : ", ").append(entry.getKey());
         }
         out.append(on.length() == 0 ? "(none)" : on).append('\n');
         out.append("region=").append(Prefs.region().isEmpty() ? "off" : Prefs.region())
                 .append(", feed region=").append(Prefs.feedRegion().isEmpty() ? "same" : Prefs.feedRegion()).append('\n');
+
+        if (Prefs.on(Prefs.AB_LAB) || AbLab.overrideCount() > 0) {
+            out.append("\n--- Custom A/B flags\n").append(AbLab.reportText()).append('\n');
+        }
 
         out.append("\n--- Features with problems\n");
         int problems = 0;
@@ -88,8 +94,6 @@ final class BugReport {
     }
 
     static final String FILE = "patcher-report.txt";
-    /** Text kept from one native crash or freeze trace. */
-    private static final int TRACE_LIMIT = 6 * 1024;
 
     /**
      * Android 11+ remembers why TikTok's processes ended, native crashes and freezes included,
@@ -116,7 +120,7 @@ final class BugReport {
                 int reason = exit.getReason();
                 if (traces < 2 && (reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE
                         || reason == android.app.ApplicationExitInfo.REASON_ANR)) {
-                    String trace = trace(exit, reason == android.app.ApplicationExitInfo.REASON_ANR);
+                    String trace = trace(exit, reason == android.app.ApplicationExitInfo.REASON_ANR, manager.isLowRamDevice());
                     if (trace != null) {
                         out.append(trace).append('\n');
                         traces++;
@@ -148,40 +152,10 @@ final class BugReport {
         }
     }
 
-    /**
-     * Words of a tombstone that name code: libraries, compiled code, mangled functions and the
-     * signal. Memory dumps in it may hold the user's text, so nothing else is kept.
-     */
-    private static boolean code(String word) {
-        return word.contains(".so") || word.contains(".oat") || word.contains(".apk") || word.contains(".odex")
-                || word.contains(".vdex") || word.startsWith("_Z") || word.startsWith("SIG") || word.startsWith("Java_");
-    }
-
-    /** A freeze trace is text: its start. A native tombstone is binary: its readable words. */
-    private static String trace(android.app.ApplicationExitInfo exit, boolean text) {
+    private static String trace(android.app.ApplicationExitInfo exit, boolean anr, boolean lowRam) {
         if (Build.VERSION.SDK_INT < 30) return null;
         try (java.io.InputStream in = exit.getTraceInputStream()) {
-            if (in == null) return null;
-            // A tombstone holds every thread and memory dumps, often a few megabytes; the crashing
-            // thread may be anywhere in it, and the memory map comes after all the threads.
-            byte[] data = new byte[text ? TRACE_LIMIT : 16 * 1024 * 1024];
-            int read = 0;
-            for (int n; read < data.length && (n = in.read(data, read, data.length - read)) > 0; ) read += n;
-            if (text) return new String(data, 0, read, StandardCharsets.UTF_8);
-            String crash = Tombstone.read(data, read);
-            if (crash != null) return crash;
-            StringBuilder words = new StringBuilder();
-            int start = -1;
-            for (int i = 0; i <= read && words.length() < TRACE_LIMIT; i++) {
-                boolean printable = i < read && data[i] >= 0x20 && data[i] < 0x7f;
-                if (printable && start < 0) start = i;
-                if (!printable && start >= 0) {
-                    String word = i - start >= 4 ? new String(data, start, i - start, StandardCharsets.US_ASCII) : "";
-                    if (code(word)) words.append(word).append('\n');
-                    start = -1;
-                }
-            }
-            return words.length() == 0 ? null : words.toString();
+            return in == null ? null : ExitTrace.read(in, anr, lowRam);
         } catch (Throwable error) {
             return "(trace unreadable: " + error.getClass().getSimpleName() + ")";
         }

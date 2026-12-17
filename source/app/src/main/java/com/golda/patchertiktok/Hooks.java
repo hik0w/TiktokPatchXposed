@@ -22,6 +22,8 @@ final class Hooks {
         void hook(Member target, Hook hook);
 
         void log(String message);
+
+        default String framework() { return getClass().getName(); }
     }
 
     /** Before/after callbacks around the original method, with the familiar Xposed semantics. */
@@ -95,7 +97,12 @@ final class Hooks {
     /** Which entry point runs the module (modern libxposed API or the legacy bridge), for bug reports. */
     static String backendName() {
         Backend active = backend;
-        return active == null ? "none" : active.getClass().getName();
+        if (active == null) return "none";
+        try {
+            return active.framework();
+        } catch (RuntimeException | LinkageError unsupported) {
+            return active.getClass().getName();
+        }
     }
 
     private Hooks() { }

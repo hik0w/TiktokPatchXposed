@@ -56,6 +56,24 @@ public class DownloadModelsTest {
         assertEquals("https://cdn.example/sound", audio.urls.get(0));
     }
 
+    @Test public void soundPrefersAnOfferedMp3WithoutRewritingAnyTrackOrSignature() {
+        Post post = new Post();
+        post.music = new Music();
+        String original = "https://cdn.example/audio.m4a?token=abc.mp3";
+        String alternate = "https://cdn.example/one.MP3?check=A%2bb";
+        String other = "https://cdn.example/other?format=m4a&name=x.mp3";
+        String mime = "https://cdn.example/track?mime_type=audio%2Fmpeg&signature=unchanged";
+        String plain = "https://cdn.example/track?format=mp3";
+        List<String> available = Collections.unmodifiableList(Arrays.asList(original, alternate, other, mime,
+                "file:///local.mp3", plain, alternate));
+        post.music.sound.urlList = available;
+        DownloadModels.Item audio = DownloadModels.audio(post);
+        assertEquals(Arrays.asList(alternate, mime, plain, original, other), audio.urls);
+        assertEquals(original, available.get(0));
+        post.music.sound.urlList = Collections.singletonList(original);
+        assertEquals(Collections.singletonList(original), DownloadModels.audio(post).urls);
+    }
+
     public static final class Post {
         final Video video = new Video();
         Music music;
@@ -101,6 +119,7 @@ public class DownloadModelsTest {
     }
 
     public static final class Music {
-        public Address getPlayUrl() { return new Address("sound"); }
+        final Address sound = new Address("sound");
+        public Address getPlayUrl() { return sound; }
     }
 }

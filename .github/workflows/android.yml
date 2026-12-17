@@ -32,13 +32,19 @@ jobs:
         with:
           build-root-directory: source
 
-      - name: Build Debug & Release APK
+      - name: Build APKs and run unit tests
         run: |
-          ./gradlew assembleDebug
-          ./gradlew assembleRelease
+          ./gradlew assembleDebug assembleRelease lintRelease \
+            testDebugUnitTest testReleaseUnitTest
 
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest
+      - name: Set up JDK 21 for Android UI tests
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Check release settings on Android 8.1, 15 and 16
+        run: ./gradlew -PsettingsUiTests=true :app:testReleaseUnitTest --tests '*UiTest'
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -46,8 +52,9 @@ jobs:
           name: app-debug
           path: source/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Upload Release APK
+      - name: Upload unsigned Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-release
-          path: source/app/build/outputs/apk/release/app-release.apk
+          name: app-release-unsigned
+          if-no-files-found: error
+          path: source/app/build/outputs/apk/release/app-release-unsigned.apk

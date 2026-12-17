@@ -19,6 +19,10 @@ public final class MainHook implements IXposedHookLoadPackage {
     }
 
     private static final class Legacy implements Hooks.Backend {
+        @Override public String framework() {
+            return "Legacy Xposed API " + XposedBridge.getXposedVersion();
+        }
+
         @Override public void hook(Member target, Hooks.Hook hook) {
             XposedBridge.hookMethod(target, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {

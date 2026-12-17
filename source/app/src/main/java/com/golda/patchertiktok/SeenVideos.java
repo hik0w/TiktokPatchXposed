@@ -12,6 +12,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Videos already watched, so the feed can leave them out when TikTok sends them again (it does
@@ -36,13 +37,14 @@ final class SeenVideos {
         thread.setDaemon(true);
         return thread;
     });
-    private static final SeenIds SEEN = new SeenIds(LIMIT);
+    // The disabled feature must not allocate a 10,000-entry ring and hash table on startup.
+    private static volatile SeenIds history;
+    private static final AtomicBoolean loadPending = new AtomicBoolean();
 
     private static volatile File folder;
     private static volatile ClassLoader classLoader;
     private static volatile Object users;
     private static volatile String account;
-    private static volatile boolean loaded;
     /** The video the player reports now, and whether it is already marked. */
     private static volatile long playing;
     private static volatile boolean marked;
@@ -68,21 +70,34 @@ final class SeenVideos {
                 hooks++;
             }
         }
-        if (Prefs.on(Prefs.HIDE_SEEN)) IO.execute(Safe.run("seen videos", SeenVideos::load));
+        if (Prefs.on(Prefs.HIDE_SEEN)) requestLoad();
         RuntimeLog.log(hooks == 0 ? "seen videos unavailable: player progress not found" : "seen videos: hooks=" + hooks);
     }
 
     /** Whether the feed should leave this video out. */
     static boolean seen(Object aweme) {
-        if (!loaded) {
-            if (folder != null) IO.execute(Safe.run("seen videos", SeenVideos::load));
+        SeenIds ids = history;
+        if (ids == null) {
+            requestLoad();
             return false;
         }
         long id = id(Reflect.call(aweme, "getAid"));
         if (id == 0 || id == playing) return false;
-        synchronized (SEEN) {
-            return SEEN.contains(id);
+        synchronized (ids) {
+            return ids.contains(id);
         }
+    }
+
+    /** A burst of feed items should schedule one initial disk read, even during cold start. */
+    private static void requestLoad() {
+        if (folder == null || history != null || !loadPending.compareAndSet(false, true)) return;
+        IO.execute(Safe.run("seen videos", () -> {
+            try {
+                if (history == null) load();
+            } finally {
+                loadPending.set(false);
+            }
+        }));
     }
 
     private static void progress(String aid, long position, long duration) {
@@ -95,9 +110,9 @@ final class SeenVideos {
         if (marked || !watched(position, duration)) return;
         marked = true;
         IO.execute(Safe.run("seen videos", () -> {
-            load();
-            synchronized (SEEN) {
-                if (!SEEN.add(id)) return;
+            SeenIds ids = load();
+            synchronized (ids) {
+                if (!ids.add(id)) return;
             }
             append(id);
         }));
@@ -120,25 +135,27 @@ final class SeenVideos {
     }
 
     /** Reads the signed-in account's list, again whenever the account changes. Runs on {@link #IO}. */
-    private static void load() {
+    private static SeenIds load() {
         String current = currentAccount();
-        if (loaded && current.equals(account)) return;
-        synchronized (SEEN) {
-            SEEN.clear();
-            File file = file(current);
-            if (file != null && file.isFile()) {
-                try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {
-                    while (true) SEEN.add(in.readLong());
-                } catch (EOFException end) {
-                    // The whole file is read; a cut-off last id is simply dropped.
-                } catch (Exception error) {
-                    RuntimeLog.log("seen videos: list not read, " + error.getClass().getSimpleName());
-                }
+        SeenIds ids = history;
+        if (ids != null && current.equals(account)) return ids;
+        // Only this single worker publishes lists. Never hold a lock used by the feed during I/O.
+        history = null;
+        ids = new SeenIds(LIMIT);
+        File file = file(current);
+        if (file != null && file.isFile()) {
+            try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file)))) {
+                while (true) ids.add(in.readLong());
+            } catch (EOFException end) {
+                // The whole file is read; a cut-off last id is simply dropped.
+            } catch (Exception error) {
+                RuntimeLog.log("seen videos: list not read, " + error.getClass().getSimpleName());
             }
         }
         account = current;
         appended = 0;
-        loaded = true;
+        history = ids;
+        return ids;
     }
 
     private static void append(long id) {
@@ -154,10 +171,8 @@ final class SeenVideos {
     }
 
     private static void compact(File file) {
-        long[] ids;
-        synchronized (SEEN) {
-            ids = SEEN.toArray();
-        }
+        // All mutations and compaction run on IO. Concurrent callers only read the ring.
+        long[] ids = history.toArray();
         File temp = new File(file.getPath() + ".tmp");
         try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(temp, false)))) {
             for (long id : ids) out.writeLong(id);
@@ -170,9 +185,9 @@ final class SeenVideos {
     /** Forgets every watched video of the signed-in account. */
     static void clear() {
         IO.execute(Safe.run("seen videos", () -> {
-            load();
-            synchronized (SEEN) {
-                SEEN.clear();
+            SeenIds ids = load();
+            synchronized (ids) {
+                ids.clear();
             }
             File file = file(account);
             if (file != null) file.delete();
@@ -181,8 +196,10 @@ final class SeenVideos {
     }
 
     static int size() {
-        synchronized (SEEN) {
-            return SEEN.size();
+        SeenIds ids = history;
+        if (ids == null) return 0;
+        synchronized (ids) {
+            return ids.size();
         }
     }
 

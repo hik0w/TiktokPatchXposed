@@ -13,6 +13,7 @@ import java.util.Map;
  */
 final class AbOverrides {
     private static final String SETTINGS_MANAGER = "com.bytedance.ies.abmock.SettingsManager";
+    private static final String LIVE_SETTINGS = "com.bytedance.android.live_settings.SettingsManager";
     /** A string only ABManager's getters use; it locates the obfuscated class in any build. */
     private static final String AB_MANAGER_FINGERPRINT = "player_setting_enable_ab_cache";
 
@@ -22,15 +23,33 @@ final class AbOverrides {
 
     static Map<String, Object> values() { return VALUES; }
 
+    /** Keys currently forced by our module switches, formatted as "T:value" for the A/B lab UI. */
+    static Map<String, String> forced() {
+        Map<String, String> out = new java.util.TreeMap<>();
+        for (Map.Entry<String, Object> entry : VALUES.entrySet()) {
+            out.put(entry.getKey(), AbLab.typed(entry.getValue()));
+        }
+        return out;
+    }
+
     static void install(ClassLoader loader) {
+        VALUES.clear();
         collect();
-        if (VALUES.isEmpty()) return;
+        boolean lab = Prefs.on(Prefs.AB_LAB);
+        if (VALUES.isEmpty() && !lab) return;
         int hooks = 0;
         Class<?> settings = Hooks.findClass(SETTINGS_MANAGER, loader);
-        if (settings != null) hooks += hookGetters(settings);
+        if (settings != null) hooks += hookGetters(settings, "", lab);
         Class<?> ab = Discovery.firstClass(loader, AB_MANAGER_FINGERPRINT);
-        if (ab != null) hooks += hookGetters(ab);
-        RuntimeLog.log("A/B overrides: " + VALUES.size() + " keys, " + hooks + " getters"
+        if (ab != null) hooks += hookGetters(ab, "", lab);
+        int liveHooks = 0;
+        if (lab) {
+            Class<?> live = Hooks.findClass(LIVE_SETTINGS, loader);
+            if (live != null) liveHooks = hookGetters(live, AbLab.LIVE_PREFIX, true);
+        }
+        RuntimeLog.log("A/B overrides: " + VALUES.size() + " mod keys, " + AbLab.overrideCount()
+                + " lab keys, " + hooks + " getters"
+                + (liveHooks > 0 ? " (+" + liveHooks + " live)" : "")
                 + (ab == null ? " (ABManager not found)" : " in " + ab.getName()));
     }
 
@@ -132,26 +151,69 @@ final class AbOverrides {
         if (Prefs.on(Prefs.EXTRA_FEED_DATE)) VALUES.put("feed_title_timestamp_trial", "v3");
     }
 
-    private static int hookGetters(Class<?> type) {
+    private static int hookGetters(Class<?> type, String prefix, boolean lab) {
         int count = 0;
         for (Method method : Reflect.methods(type)) {
             Class<?> result = method.getReturnType();
             if (result == void.class || Modifier.isAbstract(method.getModifiers())) continue;
             int keyIndex = -1;
+            int classIndex = -1;
             Class<?>[] parameters = method.getParameterTypes();
             for (int index = 0; index < parameters.length; index++) {
-                if (parameters[index] == String.class) { keyIndex = index; break; }
+                if (parameters[index] == String.class && keyIndex < 0) keyIndex = index;
+                else if (parameters[index] == Class.class && classIndex < 0) classIndex = index;
             }
             if (keyIndex < 0) continue;
             int key = keyIndex;
+            int clsIdx = classIndex;
+            char kind = typeChar(result);
+            boolean objectGetter = kind == 'O';
+            if (objectGetter && !lab) continue;
             try {
                 Hooks.hook(method, new Hooks.Hook() {
                     @Override protected void after(Hooks.Call param) {
-                        Object name = param.args[key];
-                        if (!(name instanceof String)) return;
+                        if (param.hasThrowable()) return;
+                        Object rawName = param.args[key];
+                        if (!(rawName instanceof String)) return;
+                        String name = (String) rawName;
+                        String fullKey = prefix.isEmpty() ? name : prefix + name;
+                        Object current = param.getResult();
+                        if (lab) {
+                            if (objectGetter) {
+                                if (current != null) AbLab.observeObject(fullKey, current);
+                            } else {
+                                AbLab.observe(fullKey, kind, current == null ? "null" : String.valueOf(current));
+                            }
+                        }
+                        // User lab override takes precedence over module defaults and server values.
+                        if (lab) {
+                            if (objectGetter) {
+                                String json = AbLab.overrideValue(fullKey, 'O');
+                                if (json != null) {
+                                    Class<?> target = clsIdx >= 0 && param.args[clsIdx] instanceof Class<?>
+                                            ? (Class<?>) param.args[clsIdx]
+                                            : (current != null ? current.getClass() : result);
+                                    Object parsed = AbLab.parseObject(fullKey, json, target);
+                                    if (parsed != null) {
+                                        param.setResult(parsed);
+                                        return;
+                                    }
+                                }
+                            } else {
+                                String userVal = AbLab.overrideValue(fullKey, kind);
+                                if (userVal != null) {
+                                    Object converted = convert(userVal, result, current);
+                                    if (converted != null) {
+                                        param.setResult(converted);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        if (!prefix.isEmpty() || objectGetter) return;
                         Object value = VALUES.get(name);
-                        if (value == null || param.hasThrowable()) return;
-                        Object converted = convert(value, result, param.getResult());
+                        if (value == null) return;
+                        Object converted = convert(value, result, current);
                         if (converted != null) param.setResult(converted);
                     }
                 });
@@ -159,6 +221,16 @@ final class AbOverrides {
             } catch (Throwable ignored) { }
         }
         return count;
+    }
+
+    private static char typeChar(Class<?> type) {
+        if (type == boolean.class || type == Boolean.class) return 'Z';
+        if (type == int.class || type == Integer.class) return 'I';
+        if (type == long.class || type == Long.class) return 'J';
+        if (type == float.class || type == Float.class) return 'F';
+        if (type == double.class || type == Double.class) return 'D';
+        if (type == String.class) return 'S';
+        return 'O';
     }
 
     /** Converts an override to the getter's return type; unknown object types are left alone. */
@@ -172,17 +244,24 @@ final class AbOverrides {
             if (target == boolean.class || target == Boolean.class) {
                 if (value instanceof Boolean) return value;
                 if (value instanceof Number) return ((Number) value).intValue() != 0;
-                return Boolean.parseBoolean(value.toString());
+                String s = value.toString().trim();
+                return "true".equalsIgnoreCase(s) || "1".equals(s);
             }
             if (target == int.class || target == Integer.class) {
                 if (value instanceof Number) return ((Number) value).intValue();
                 if (value instanceof Boolean) return (Boolean) value ? 1 : 0;
-                return Integer.parseInt(value.toString());
+                String s = value.toString().trim();
+                if ("true".equalsIgnoreCase(s)) return 1;
+                if ("false".equalsIgnoreCase(s)) return 0;
+                return Integer.parseInt(s);
             }
             if (target == long.class || target == Long.class) {
                 if (value instanceof Number) return ((Number) value).longValue();
                 if (value instanceof Boolean) return (Boolean) value ? 1L : 0L;
-                return Long.parseLong(value.toString());
+                String s = value.toString().trim();
+                if ("true".equalsIgnoreCase(s)) return 1L;
+                if ("false".equalsIgnoreCase(s)) return 0L;
+                return Long.parseLong(s);
             }
             if (target == float.class || target == Float.class) {
                 return value instanceof Number ? ((Number) value).floatValue() : Float.parseFloat(value.toString());

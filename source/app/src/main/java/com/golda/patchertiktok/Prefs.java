@@ -16,6 +16,7 @@ final class Prefs {
 
     static final String ADS = "block_ads";
     static final String LIVE = "hide_live";
+    static final String HIDE_PHOTOS = "hide_photo_posts";
     static final String ACQUAINTANCES = "hide_acquaintances";
     static final String SEEKBAR = "seekbar";
     static final String NO_WATERMARK = "no_watermark";
@@ -40,6 +41,10 @@ final class Prefs {
     static final String SAVE_ALL_PHOTOS = "save_all_photos";
     static final String COMMENT_REPOSTS = "comment_reposts";
     static final String NEW_PROFILE = "new_profile";
+    static final String DIM_TOP_BAR = "dim_top_bar";
+    static final String DIM_BOTTOM_BAR = "dim_bottom_bar";
+    static final String HIDE_FRIENDS_TAB = "hide_friends_tab";
+    static final String HIDE_CREATE_TAB = "hide_create_tab";
     /** Read only when upgrading an existing installation or importing an old backup. */
     static final String EXTRA_FEATURES = "extra_features";
     static final String EXTRA_GESTURES = "extra_gestures";
@@ -58,6 +63,10 @@ final class Prefs {
     static final String REGION_LANGUAGE = "region_keep_language";
     /** Recommendations from another country than the SIM's region. */
     static final String FEED_REGION_OWN = "feed_region_own";
+    /** Read only to migrate early Preview builds. A country is not a content language. */
+    static final String HIDE_SPOOF_REGION = "hide_spoof_region";
+    static final String FILTER_LANGUAGE = "filter_language";
+    static final String FEED_LANGUAGES = "feed_languages";
     static final String FEED_REGION = "feed_region";
     static final String AUTO_STREAK = "auto_streak";
     static final String GHOST_STORIES = "ghost_stories";
@@ -104,6 +113,9 @@ final class Prefs {
     static final String REMEMBER_SPEED = "remember_speed";
     static final String COPY_COMMENT_TEXT = "copy_comment_text";
     static final String EXTERNAL_BROWSER = "external_browser";
+    static final String BIO_LINKS = "bio_links";
+    static final String COMMENT_ACTIONS = "comment_actions";
+    static final String MESSAGE_LINKS = "message_links";
     static final String HIDE_INBOX_STORIES = "hide_inbox_stories";
     static final String HIDE_INBOX_SUGGESTED = "hide_inbox_suggested";
     static final String COMMENT_NO_LIMIT = "comment_no_limit";
@@ -122,6 +134,7 @@ final class Prefs {
     static final String COMMENT_HANDLE = "comment_handle";
     static final String KEEP_BRIGHTNESS = "keep_brightness";
     static final String EXACT_TIME = "exact_time";
+    static final String VIDEO_INFO = "video_info";
     static final String EXACT_TIME_SECONDS = "exact_time_seconds";
     static final String EXACT_COUNTS = "exact_counts";
     static final String HIDE_ROOT = "hide_root";
@@ -185,6 +198,18 @@ final class Prefs {
     static final String DOWNLOAD_PLACE = "download_place";
     /** Comma-separated speeds for TikTok's speed menu; empty keeps TikTok's own list. */
     static final String SPEEDS = "custom_speeds";
+    /** Hundredths, e.g. 150 = 1.5x. Zero leaves the host gesture untouched. */
+    static final String HOLD_SPEED = "hold_speed";
+    /** Developer settings (A/B flag editor); off by default. */
+    static final String AB_LAB = "ab_lab";
+    /** Copy @username, User ID and bio by long-pressing on a profile; off by default. */
+    static final String COPY_PROFILE = "copy_profile";
+    /** Check GitHub once a day for a newer module release; off by default. */
+    static final String UPDATE_CHECK = "update_check";
+    static final String UPDATE_LAST_CHECK = "update_last_check";
+    static final String UPDATE_CODE = "update_code";
+    static final String UPDATE_AVAILABLE = "update_available";
+    static final String UPDATE_URL = "update_url";
     /** Germany keeps the behaviour of earlier releases; users can pick another country or turn it off. */
     static final String DEFAULT_REGION = "de";
 
@@ -193,7 +218,7 @@ final class Prefs {
             EXTRA_COMMENT_MEDIA, EXTRA_COMMENT_TOOLS, EXTRA_CHAT_ARCHIVE, EXTRA_BACKGROUND_PLAY,
             EXTRA_AUTO_SCROLL, EXTRA_FEED_DATE, REGION, REGION_LANGUAGE, FEED_REGION_OWN, ADS, HIDE_INBOX_STORIES,
             HIDE_INBOX_SUGGESTED, COMMENT_NO_LIMIT, CLASSIC_EMOJI, OFFLINE_MORE, ACCENT, AMOLED, SPOOF_ANDROID_ID, SELF_REPOST, FONT,
-            COMMENT_PHOTOS, NO_HASHTAG_LIMIT, SPEED_3X, CAMERA_EXTRAS, PIP_FEED, HIDE_PASSKEY, NO_MOTION_SENSORS, NO_TRACKERS, UPLOAD_ORIGINAL};
+            COMMENT_PHOTOS, NO_HASHTAG_LIMIT, SPEED_3X, CAMERA_EXTRAS, PIP_FEED, HIDE_PASSKEY, NO_MOTION_SENSORS, NO_TRACKERS, UPLOAD_ORIGINAL, AB_LAB};
 
     private static final Map<String, Boolean> DEFAULTS = new ConcurrentHashMap<>();
     private static final Map<String, Boolean> FLAGS = new ConcurrentHashMap<>();
@@ -206,10 +231,15 @@ final class Prefs {
     private static final Map<String, Long> NUMBERS = new ConcurrentHashMap<>();
     private static volatile FilterRules rules = FilterRules.NONE;
     private static volatile String startSnapshot;
+    private static volatile Object revision = new Object();
+
+    /** Invalidate feed snapshots on settings changes, including imports and the initial load. */
+    static Object revision() { return revision; }
 
     static {
         DEFAULTS.put(ADS, true);
         DEFAULTS.put(LIVE, true);
+        DEFAULTS.put(HIDE_PHOTOS, false);
         DEFAULTS.put(ACQUAINTANCES, true);
         DEFAULTS.put(SEEKBAR, true);
         DEFAULTS.put(NO_WATERMARK, true);
@@ -221,11 +251,18 @@ final class Prefs {
         DEFAULTS.put(COMMENT_MEDIA, true);
         DEFAULTS.put(SAVE_ALL_PHOTOS, false);
         DEFAULTS.put(COMMENT_REPOSTS, true);
-        DEFAULTS.put(NEW_PROFILE, true);
+        // Forcing the experimental layout can make follows disappear on refresh (#33).
+        // Keep explicit choices, including those reviewed during backup import.
+        DEFAULTS.put(NEW_PROFILE, false);
+        DEFAULTS.put(DIM_TOP_BAR, false);
+        DEFAULTS.put(DIM_BOTTOM_BAR, false);
+        DEFAULTS.put(HIDE_FRIENDS_TAB, false);
+        DEFAULTS.put(HIDE_CREATE_TAB, false);
         for (String key : EXTRA_GROUPS) DEFAULTS.put(key, true);
         DEFAULTS.put(CLEAN_LINKS, true);
         DEFAULTS.put(REGION_LANGUAGE, true);
         DEFAULTS.put(FEED_REGION_OWN, false);
+        DEFAULTS.put(FILTER_LANGUAGE, false);
         DEFAULTS.put(GHOST_STORIES, false);
         DEFAULTS.put(GHOST_HIGHLIGHTS, false);
         DEFAULTS.put(GHOST_PROFILE, false);
@@ -249,12 +286,14 @@ final class Prefs {
         DEFAULTS.put(REMEMBER_SPEED, false);
         DEFAULTS.put(COPY_COMMENT_TEXT, true);
         DEFAULTS.put(EXTERNAL_BROWSER, true);
+        DEFAULTS.put(BIO_LINKS, false);
+        DEFAULTS.put(COMMENT_ACTIONS, false);
+        DEFAULTS.put(MESSAGE_LINKS, false);
         DEFAULTS.put(HIDE_INBOX_STORIES, false);
         DEFAULTS.put(HIDE_INBOX_SUGGESTED, false);
         DEFAULTS.put(COMMENT_NO_LIMIT, false);
         DEFAULTS.put(CLASSIC_EMOJI, false);
         DEFAULTS.put(OFFLINE_MORE, false);
-        DEFAULTS.put(SETTINGS_SIMPLE, true);
         DEFAULTS.put(ACCENT, false);
         DEFAULTS.put(BURN_IN, false);
         DEFAULTS.put(AUTHOR_REGION, false);
@@ -262,6 +301,7 @@ final class Prefs {
         DEFAULTS.put(COMMENT_HANDLE, false);
         DEFAULTS.put(KEEP_BRIGHTNESS, false);
         DEFAULTS.put(EXACT_TIME, false);
+        DEFAULTS.put(VIDEO_INFO, false);
         DEFAULTS.put(EXACT_TIME_SECONDS, false);
         DEFAULTS.put(EXACT_COUNTS, false);
         DEFAULTS.put(HIDE_ROOT, false);
@@ -301,6 +341,9 @@ final class Prefs {
         // Automated messages are opt-in only.
         DEFAULTS.put(AUTO_STREAK, false);
         DEFAULTS.put(STREAK_ONLY_SELECTED, false);
+        DEFAULTS.put(AB_LAB, false);
+        DEFAULTS.put(COPY_PROFILE, false);
+        DEFAULTS.put(UPDATE_CHECK, false);
     }
 
     private Prefs() { }
@@ -310,6 +353,11 @@ final class Prefs {
         SharedPreferences loaded = context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
         read(loaded);
         preferences = loaded;
+        revision = new Object();
+        startSnapshot = snapshot();
+    }
+
+    static void refreshStartSnapshot() {
         startSnapshot = snapshot();
     }
 
@@ -325,28 +373,70 @@ final class Prefs {
         region = Regions.normalize(loaded.getString(REGION, DEFAULT_REGION));
         oldVideoDays = Math.max(1, loaded.getInt(OLD_VIDEO_DAYS, DEFAULT_OLD_VIDEO_DAYS));
         oldVideoHours = Math.max(0, loaded.getInt(OLD_VIDEO_HOURS, 0));
-        for (String key : new String[]{FILTER_WORDS, FILTER_AUTHORS, FILTER_COUNTRIES, SPEEDS, TRANSLATE_EXCLUDE, STREAK_STICKER,
+        for (String key : new String[]{FILTER_WORDS, FILTER_AUTHORS, FILTER_COUNTRIES, SPEEDS, TRANSLATE_EXCLUDE, FEED_LANGUAGES, STREAK_STICKER,
                 STREAK_STICKER_TITLE, STREAK_STICKER_URL, STREAK_EXCLUDED, ANDROID_ID, FONT_SOURCE, FONT_FILE, FEED_REGION,
-                DOWNLOAD_NAME, DOWNLOAD_FOLDER}) TEXTS.put(key, loaded.getString(key, ""));
+                DOWNLOAD_NAME, DOWNLOAD_FOLDER, UPDATE_AVAILABLE, UPDATE_URL}) TEXTS.put(key, loaded.getString(key, ""));
         for (String key : new String[]{FILTER_MIN_LIKES, FILTER_MIN_VIEWS}) NUMBERS.put(key, loaded.getLong(key, 0));
         NUMBERS.put(ACCENT_COLOR, loaded.getLong(ACCENT_COLOR, DEFAULT_ACCENT));
         NUMBERS.put(OVERLAY_OPACITY, loaded.getLong(OVERLAY_OPACITY, 100));
         NUMBERS.put(REFRESH_RATE, loaded.getLong(REFRESH_RATE, 0));
         NUMBERS.put(HD_BITRATE, loaded.getLong(HD_BITRATE, 0));
+        long hold = loaded.getLong(HOLD_SPEED, 0);
+        NUMBERS.put(HOLD_SPEED, HoldSpeed.valid(hold) ? hold : 0L);
         NUMBERS.put(STREAK_TIME, loaded.getLong(STREAK_TIME, 0));
         NUMBERS.put(QUALITY_WIFI, loaded.getLong(QUALITY_WIFI, 0));
         NUMBERS.put(QUALITY_MOBILE, loaded.getLong(QUALITY_MOBILE, 0));
         NUMBERS.put(DOWNLOAD_PLACE, loaded.getLong(DOWNLOAD_PLACE, 0));
+        NUMBERS.put(UPDATE_LAST_CHECK, loaded.getLong(UPDATE_LAST_CHECK, 0));
+        NUMBERS.put(UPDATE_CODE, loaded.getLong(UPDATE_CODE, 0));
         rebuildRules();
     }
 
+    /** One disk edit and at most one screen refresh per check. Preserve a good result if offline. */
+    static synchronized void cacheUpdate(long checkedAt, UpdateCheck.Result result) {
+        NUMBERS.put(UPDATE_LAST_CHECK, checkedAt);
+        SharedPreferences current = preferences;
+        SharedPreferences.Editor edit = current == null ? null : current.edit().putLong(UPDATE_LAST_CHECK, checkedAt);
+        boolean changed = false;
+        if (result != null) {
+            long code = result.newer ? result.versionCode : 0;
+            String name = result.newer ? result.versionName : "";
+            String url = result.newer ? result.url : "";
+            changed = number(UPDATE_CODE) != code || !name.equals(text(UPDATE_AVAILABLE)) || !url.equals(text(UPDATE_URL));
+            if (changed) {
+                NUMBERS.put(UPDATE_CODE, code);
+                TEXTS.put(UPDATE_URL, url);
+                TEXTS.put(UPDATE_AVAILABLE, name);
+                if (edit != null) edit.putLong(UPDATE_CODE, code).putString(UPDATE_URL, url).putString(UPDATE_AVAILABLE, name);
+            }
+        }
+        if (edit != null) edit.apply();
+        if (changed) notifyChanged();
+    }
+
     /** Text strings, numbers and the region, besides the switches in {@link #DEFAULTS}. */
-    private static final String[] TEXT_KEYS = {REGION, FILTER_WORDS, FILTER_AUTHORS, FILTER_COUNTRIES, SPEEDS, DOUBLE_TAP_ACTION, TRANSLATE_EXCLUDE,
+    private static final String[] TEXT_KEYS = {REGION, FILTER_WORDS, FILTER_AUTHORS, FILTER_COUNTRIES, SPEEDS, DOUBLE_TAP_ACTION, TRANSLATE_EXCLUDE, FEED_LANGUAGES,
             STREAK_STICKER, STREAK_STICKER_TITLE, STREAK_STICKER_URL, STREAK_EXCLUDED, FEED_REGION, DOWNLOAD_NAME, DOWNLOAD_FOLDER};
-    private static final String[] LONG_KEYS = {FILTER_MIN_LIKES, FILTER_MIN_VIEWS, ACCENT_COLOR, OVERLAY_OPACITY, REFRESH_RATE, HD_BITRATE, STREAK_TIME, QUALITY_WIFI, QUALITY_MOBILE, DOWNLOAD_PLACE};
+    private static final String[] LONG_KEYS = {FILTER_MIN_LIKES, FILTER_MIN_VIEWS, ACCENT_COLOR, OVERLAY_OPACITY, REFRESH_RATE, HD_BITRATE, HOLD_SPEED, STREAK_TIME, QUALITY_WIFI, QUALITY_MOBILE, DOWNLOAD_PLACE};
+
+    static final String AB_PINS = "ab_lab_pins";
+
+    // Bookmarks are a UI preference only. They never enter the override or restart snapshots.
+    static java.util.Set<String> abPins() {
+        SharedPreferences current = preferences;
+        if (current == null) return java.util.Collections.emptySet();
+        return new java.util.TreeSet<>(current.getStringSet(AB_PINS, java.util.Collections.emptySet()));
+    }
+
+    static synchronized void pinAb(String key, boolean pin) {
+        SharedPreferences current = preferences;
+        if (current == null || !SettingsBackup.validPin(key)) return;
+        java.util.Set<String> pins = abPins();
+        if (pin ? pins.add(key) : pins.remove(key)) current.edit().putStringSet(AB_PINS, pins).apply();
+    }
 
     /** All settings as JSON, for a backup the user keeps wherever they like. */
-    static String export() {
+    private static org.json.JSONObject backupJson() {
         org.json.JSONObject json = new org.json.JSONObject();
         try {
             json.put("module", "TiktokPatchXposed");
@@ -357,9 +447,18 @@ final class Prefs {
             for (String key : LONG_KEYS) json.put(key, number(key));
             json.put(OLD_VIDEO_DAYS, oldVideoDays);
             json.put(OLD_VIDEO_HOURS, oldVideoHours);
+            // An explicit empty object restores a clean snapshot. Older partial backups
+            // without this key still leave the recipient's A/B choices alone.
+            json.put(SettingsBackup.OVERRIDES, AbLab.exportOverrides());
+            json.put(AB_PINS, new org.json.JSONArray(abPins()));
         } catch (org.json.JSONException ignored) {
             // Keys and values are plain; this does not happen.
         }
+        return json;
+    }
+
+    static String export() {
+        org.json.JSONObject json = backupJson();
         try {
             return json.toString(2);
         } catch (org.json.JSONException error) {
@@ -367,55 +466,23 @@ final class Prefs {
         }
     }
 
-    /** Applies a backup from {@link #export()}. Unknown keys are ignored. */
-    static synchronized boolean importJson(String text) {
+    static SettingsBackup reviewBackup(String text) {
+        return SettingsBackup.parse(text, backupJson());
+    }
+
+    static SettingsBackup reviewUndo(SettingsBackup last) {
+        return last == null ? null : last.undo(backupJson());
+    }
+
+    /** Called on the backup worker after the user has reviewed and confirmed the changes. */
+    static synchronized boolean applyBackup(SettingsBackup backup) {
         SharedPreferences current = preferences;
-        if (current == null) return false;
-        org.json.JSONObject json = SettingsMigration.backup(text);
-        if (json == null) return false;
-        // An editor is private until commit. Never commit a partial or incorrectly typed backup.
-        SharedPreferences.Editor editor = current.edit();
-        boolean recognized = false;
-        for (String key : DEFAULTS.keySet()) {
-            if (!json.has(key)) continue;
-            Object value = json.opt(key);
-            if (!(value instanceof Boolean)) return false;
-            editor.putBoolean(key, (Boolean) value);
-            recognized = true;
-        }
-        for (String key : TEXT_KEYS) {
-            if (!json.has(key)) continue;
-            Object value = json.opt(key);
-            if (!(value instanceof String)) return false;
-            String textValue = (String) value;
-            if (REGION.equals(key) || FEED_REGION.equals(key)) {
-                String code = textValue.trim();
-                textValue = Regions.normalize(code);
-                // Empty means off. An unknown code must not silently turn an existing region off.
-                if (!code.isEmpty() && textValue.isEmpty()) return false;
-            }
-            editor.putString(key, textValue);
-            recognized = true;
-        }
-        for (String key : LONG_KEYS) {
-            if (!json.has(key)) continue;
-            Object value = json.opt(key);
-            if (!(value instanceof Integer || value instanceof Long) || ((Number) value).longValue() < 0) return false;
-            editor.putLong(key, ((Number) value).longValue());
-            recognized = true;
-        }
-        for (String key : new String[]{OLD_VIDEO_DAYS, OLD_VIDEO_HOURS}) {
-            if (!json.has(key)) continue;
-            Object value = json.opt(key);
-            if (!(value instanceof Integer || value instanceof Long)) return false;
-            long number = ((Number) value).longValue();
-            if (number < (OLD_VIDEO_DAYS.equals(key) ? 1 : 0) || number > Integer.MAX_VALUE) return false;
-            editor.putInt(key, (int) number);
-            recognized = true;
-        }
-        if (!recognized) return false;
-        boolean saved = editor.commit();
-        // Android may have updated its in-memory copy even if writing to disk failed.
+        if (current == null || backup == null) return false;
+        if (backup.changes.isEmpty()) return true;
+        // A stale confirmation sheet must not overwrite changes made after the review.
+        if (!backup.stillCurrent(backupJson())) return false;
+        boolean saved = backup.write(current);
+        // SharedPreferences can have updated its memory even if the disk write failed.
         read(current);
         notifyChanged();
         return saved;
@@ -437,7 +504,9 @@ final class Prefs {
 
     static void set(String key, boolean value) {
         // A retired switch or a text choice must never become a boolean in the live settings.
-        if (EXTRA_FEATURES.equals(key) || NO_DOUBLE_TAP_LIKE.equals(key) || DOUBLE_TAP_ACTION.equals(key)) return;
+        if (EXTRA_FEATURES.equals(key) || NO_DOUBLE_TAP_LIKE.equals(key) || HIDE_SPOOF_REGION.equals(key)
+                || FEED_LANGUAGES.equals(key) || DOUBLE_TAP_ACTION.equals(key)
+                || SETTINGS_SIMPLE.equals(key)) return;
         FLAGS.put(key, value);
         SharedPreferences current = preferences;
         if (current != null) current.edit().putBoolean(key, value).apply();
@@ -491,11 +560,12 @@ final class Prefs {
         for (String key : DEFAULTS.keySet()) editor.remove(key);
         for (String key : TEXT_KEYS) editor.remove(key);
         for (String key : LONG_KEYS) editor.remove(key);
-        editor.remove(EXTRA_FEATURES).remove(NO_DOUBLE_TAP_LIKE);
+        editor.remove(AB_PINS).remove(EXTRA_FEATURES).remove(NO_DOUBLE_TAP_LIKE).remove(SETTINGS_SIMPLE)
+                .remove(HIDE_SPOOF_REGION);
         editor.remove(OLD_VIDEO_DAYS).remove(OLD_VIDEO_HOURS).remove(FONT_SOURCE).remove(FONT_FILE);
-        editor.commit();
+        editor.apply();
+        AbLab.clearAll();
         read(current);
-        rebuildRules();
         notifyChanged();
     }
 
@@ -515,10 +585,15 @@ final class Prefs {
 
     static void setText(String key, String value) {
         if (DOUBLE_TAP_ACTION.equals(key) && !SettingsMigration.validAction(value)) return;
-        TEXTS.put(key, value == null ? "" : value);
+        String normalized = value == null ? "" : value;
+        if (FEED_LANGUAGES.equals(key)) {
+            normalized = FeedLanguages.normalize(normalized);
+            if (normalized == null) return;
+        }
+        if (normalized.equals(TEXTS.put(key, normalized))) return;
         SharedPreferences current = preferences;
         if (current != null) current.edit().putString(key, text(key)).apply();
-        rebuildRules();
+        if (FILTER_WORDS.equals(key) || FILTER_AUTHORS.equals(key) || FILTER_COUNTRIES.equals(key)) rebuildRules();
         notifyChanged();
     }
 
@@ -528,10 +603,13 @@ final class Prefs {
     }
 
     static void setNumber(String key, long value) {
-        NUMBERS.put(key, Math.max(0, value));
+        if (HOLD_SPEED.equals(key) && !HoldSpeed.valid(value)) return;
+        long normalized = Math.max(0, value);
+        Long old = NUMBERS.put(key, normalized);
+        if (old != null && old == normalized) return;
         SharedPreferences current = preferences;
         if (current != null) current.edit().putLong(key, number(key)).apply();
-        rebuildRules();
+        if (FILTER_MIN_LIKES.equals(key) || FILTER_MIN_VIEWS.equals(key)) rebuildRules();
         notifyChanged();
     }
 
@@ -546,10 +624,17 @@ final class Prefs {
     static String snapshot() {
         StringBuilder value = new StringBuilder(region);
         for (String key : RESTART_KEYS) value.append(on(key) ? '1' : '0');
+        // Install the gesture hooks only when a custom speed has been selected.
+        value.append(HoldSpeed.enabled() ? '1' : '0');
         if (on(ACCENT)) value.append(number(ACCENT_COLOR));
         if (on(FONT)) value.append(text(FONT_SOURCE)).append(text(FONT_FILE));
         if (on(FEED_REGION_OWN)) value.append(text(FEED_REGION));
+        if (on(AB_LAB)) value.append(AbLab.snapshot());
         return value.toString();
+    }
+
+    static void notifyExternalChange() {
+        notifyChanged();
     }
 
     static void listen(Runnable listener) { LISTENERS.addIfAbsent(listener); }
@@ -558,6 +643,7 @@ final class Prefs {
 
     /** Each listener on its own: one that fails neither stops the others nor closes TikTok. */
     private static void notifyChanged() {
+        revision = new Object();
         for (Runnable listener : LISTENERS) Safe.run("settings listener", listener).run();
     }
 }

@@ -9,6 +9,18 @@ import java.util.Collections;
 import org.junit.Test;
 
 public class FilterRulesTest {
+    @Test public void acceptsLocalCommasAndNewlinesWithoutBreakingPhrasesOrNames() {
+        FilterRules rules = FilterRules.parse("سفر، فن，旅游、夜景\rскрыть фразу\u2028#чай",
+                "@ali، 王明，Some Name\r\n@dima", 0, 0, "CN،FR、 jp，de\rUA");
+        for (String word : new String[]{"سفر", "فن", "旅游", "夜景", "скрыть фразу", "#чай"}) {
+            assertTrue(word, rules.hidesDescription(word));
+        }
+        assertFalse(rules.hidesDescription("скрыть"));
+        for (String name : new String[]{"ali", "王明", "some name", "dima"}) assertTrue(name, rules.hidesAuthor(name));
+        assertFalse(rules.hidesAuthor("some"));
+        for (String code : new String[]{"cn", "fr", "jp", "de", "ua"}) assertTrue(code, rules.hidesCountry(code));
+    }
+
     @Test public void countriesMatchTheRegionIgnoringCase() {
         FilterRules rules = FilterRules.parse("", "", 0, 0, "CN, in\nbad-code");
         assertFalse(rules.isEmpty());

@@ -37,6 +37,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import com.golda.patchertiktok.I18n.S;
 
@@ -56,11 +57,24 @@ public final class ModSettingsActivity extends Activity {
     private Locale locale;
     private FrameLayout stack;
     private View restartBar;
-    private boolean reserveRestartSpace;
     private Object backCallback;
+    private EditText settingsSearch;
+    private boolean reserveRestartSpace;
+    private String hostVersion;
     private FrameLayout root;
+    private final TypedEdits edits = new TypedEdits(new TypedEdits.Queue() {
+        @Override public boolean post(Runnable task, long delayMs) { return root.postDelayed(task, delayMs); }
+        @Override public void remove(Runnable task) { root.removeCallbacks(task); }
+    });
     /** The open bottom sheet's layer, or null. */
     private FrameLayout sheet;
+    private Runnable sheetCleanup;
+
+    private void stopSheetWork() {
+        Runnable stop = sheetCleanup;
+        sheetCleanup = null;
+        if (stop != null) stop.run();
+    }
     private Object sheetBack;
     /** Rebuilds the font sheet's rows after a file is picked. */
     private Runnable fontChanged;
@@ -68,26 +82,40 @@ public final class ModSettingsActivity extends Activity {
     private static final int SAVE_BACKUP = 42;
     private static final int OPEN_BACKUP = 43;
     private static final int SAVE_REPORT = 44;
+    private static final int SAVE_FLAGS = 45;
     private int topInset;
     private int bottomInset;
+    private boolean lowRam;
+
+    @Override public void finish() {
+        boolean closing = !isFinishing();
+        super.finish();
+        if (closing) SettingsTransition.apply(this, false);
+    }
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        // The caller's window can replace the opening pair. Set it on the destination
+        // while the first frame is still pending, never during a configuration change.
+        if (saved == null) SettingsTransition.apply(this, true);
         Prefs.load(getApplicationContext());
+        AbLab.init(getApplicationContext());
         locale = getResources().getConfiguration().getLocales().get(0);
         // Debug builds only: README screenshots in another language without changing TikTok's.
         if (BuildConfig.DEBUG && getIntent().hasExtra(EXTRA + ".LANG")) {
             locale = Locale.forLanguageTag(getIntent().getStringExtra(EXTRA + ".LANG"));
         }
         I18n.use(locale);
+        android.app.ActivityManager activity = getSystemService(android.app.ActivityManager.class);
+        lowRam = activity != null && activity.isLowRamDevice();
+        refreshMotion();
         boolean dark = getIntent().hasExtra(EXTRA_DARK)
                 ? getIntent().getBooleanExtra(EXTRA_DARK, true)
                 : (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         int accent = Prefs.on(Prefs.ACCENT) ? 0xFF000000 | (int) Prefs.number(Prefs.ACCENT_COLOR) : 0;
-        palette = Palette.settings(dark, dark && Prefs.on(Prefs.AMOLED), accent);
-
+        palette = Palette.preview(dark, dark && Prefs.on(Prefs.AMOLED), accent);
         root = new FrameLayout(this);
         // The settings UI is hosted inside TikTok, so apply direction explicitly for Arabic.
         // START/END gravities and relative padding then mirror naturally in RTL.
@@ -116,10 +144,14 @@ public final class ModSettingsActivity extends Activity {
             statusScrim.getLayoutParams().height = topInset;
             statusScrim.requestLayout();
             restartBar.setPadding(dp(12), dp(8), dp(12), dp(12) + bottomInset);
+            if (sheet != null && sheet.getChildCount() > 1) {
+                View panel = sheet.getChildAt(1);
+                panel.setPadding(0, dp(10), 0, dp(12) + bottomInset);
+            }
             return insets;
         });
         setContentView(root);
-        // Insets control requires an installed decor view on some Android versions.
+        // Some PhoneWindow implementations expect an installed DecorView in getInsetsController().
         setupWindow();
         push(mainPage(), false);
         updateRestartBar(false);
@@ -144,9 +176,19 @@ public final class ModSettingsActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        android.os.PowerManager power = (android.os.PowerManager) getSystemService(POWER_SERVICE);
-        saving = power != null && power.isPowerSaveMode();
+        refreshMotion();
         Prefs.listen(prefsListener);
+    }
+
+    private void refreshMotion() {
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        saving = lowRam || (power != null && power.isPowerSaveMode());
+    }
+
+    @Override
+    protected void onPause() {
+        edits.flush();
+        super.onPause();
     }
 
     @Override
@@ -161,7 +203,7 @@ public final class ModSettingsActivity extends Activity {
     @android.annotation.SuppressLint("GestureBackNavigation")
     public void onBackPressed() {
         if (sheet != null) closeSheet();
-        else if (pages.size() > 1) pop();
+        else if (canNavigateBack()) pop();
         else super.onBackPressed();
     }
 
@@ -199,39 +241,32 @@ public final class ModSettingsActivity extends Activity {
      * quiet, because settings pages are opened many times a session.
      */
     private void push(View page, boolean animate) {
+        edits.flush();
         View previous = pages.peek();
         pages.push(page);
         stack.addView(page, new FrameLayout.LayoutParams(-1, -1));
         applyInsets(page);
-        if (previous == null) {
-            reveal(page);
-        } else if (animate && motion()) {
-            axis(page, previous, true, 0f, null);
-        } else {
-            previous.setVisibility(View.INVISIBLE);
+        if (previous != null) {
+            if (animate && motion()) axis(page, previous, true, 0f, null);
+            else previous.setVisibility(View.INVISIBLE);
         }
         syncBackCallback();
     }
 
-    /** The first page's rows rise in one after another, once per opening of the settings. */
-    private void reveal(View page) {
-        if (!motion()) return;
-        Object holder = page.getTag(R_ID_CONTENT);
-        if (!(holder instanceof LinearLayout)) return;
-        LinearLayout content = (LinearLayout) holder;
-        int shown = 0;
-        for (int index = 0; index < content.getChildCount() && shown < 6; index++) {
-            View child = content.getChildAt(index);
-            if (child.getVisibility() != View.VISIBLE) continue;
-            child.setAlpha(0f);
-            child.setTranslationY(dp(6));
-            child.animate().alpha(1f).translationY(0).setStartDelay(20L * shown++)
-                    .setDuration(200).setInterpolator(EASE).start();
-        }
+    private boolean canNavigateBack() {
+        return pages.size() > 1 || (settingsSearch != null && settingsSearch.length() != 0);
     }
 
     private void pop() {
-        if (pages.size() < 2) return;
+        edits.flush();
+        if (pages.size() < 2) {
+            if (settingsSearch != null && settingsSearch.length() != 0) {
+                hideKeyboard(settingsSearch);
+                settingsSearch.setText("");
+                settingsSearch.clearFocus();
+            }
+            return;
+        }
         View page = pages.pop();
         View previous = pages.peek();
         hideKeyboard(page);
@@ -257,7 +292,7 @@ public final class ModSettingsActivity extends Activity {
     private static volatile boolean saving;
 
     /** Whether the system lets apps animate and the phone is not saving power; otherwise pages simply appear. */
-    private static boolean motion() {
+    static boolean motion() {
         return ValueAnimator.areAnimatorsEnabled() && !saving;
     }
 
@@ -336,11 +371,11 @@ public final class ModSettingsActivity extends Activity {
     private void syncBackCallback() {
         if (Build.VERSION.SDK_INT < 33) return;
         android.window.OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
-        if (pages.size() > 1 && backCallback == null) {
+        if (canNavigateBack() && backCallback == null) {
             android.window.OnBackInvokedCallback callback = Build.VERSION.SDK_INT >= 34 ? predictiveBack() : this::pop;
             dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
             backCallback = callback;
-        } else if (pages.size() <= 1 && backCallback != null) {
+        } else if (!canNavigateBack() && backCallback != null) {
             dispatcher.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) backCallback);
             backCallback = null;
         }
@@ -351,7 +386,7 @@ public final class ModSettingsActivity extends Activity {
         return new android.window.OnBackAnimationCallback() {
             @Override public void onBackStarted(android.window.BackEvent event) {
                 View previous = previousPage();
-                if (previous != null) previous.setVisibility(View.VISIBLE);
+                if (previous != null && motion()) previous.setVisibility(View.VISIBLE);
             }
 
             @Override public void onBackProgressed(android.window.BackEvent event) {
@@ -373,6 +408,11 @@ public final class ModSettingsActivity extends Activity {
             @Override public void onBackCancelled() {
                 View page = pages.peek();
                 View previous = previousPage();
+                if (!motion()) {
+                    if (page != null) restore(page);
+                    if (previous != null) previous.setVisibility(View.INVISIBLE);
+                    return;
+                }
                 if (page != null) page.animate().translationX(0).alpha(1f).setDuration(150).setInterpolator(EASE).start();
                 if (previous != null) {
                     previous.animate().translationX(-dp(SHIFT_DP) * 0.5f).alpha(0f).setDuration(150).setInterpolator(EASE)
@@ -398,8 +438,6 @@ public final class ModSettingsActivity extends Activity {
 
     private static final int R_ID_INSETS = 0x7f0b0001;
     private static final int R_ID_CONTENT = 0x7f0b0002;
-    private static final int R_ID_ORIGIN = 0x7f0b0003;
-    private static final int R_ID_SHAPE = 0x7f0b0004;
     /** Strong ease-out: movement starts at once and settles softly. */
     private static final android.view.animation.Interpolator EASE =
             new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f);
@@ -417,26 +455,25 @@ public final class ModSettingsActivity extends Activity {
 
     /** A group of settings with its own page; the main page lists the groups. */
     private enum Category {
-        // Not TikTok's brand red: the accent hooks would repaint that to the user's accent.
-        FEED(S.SECTION_FEED, Glyph.Kind.FEED, 0xFFF0535B),
-        PLAYBACK(S.SECTION_PLAYBACK, Glyph.Kind.PLAY, 0xFF8B5CF6),
-        INTERFACE(S.SECTION_INTERFACE, Glyph.Kind.PALETTE, 0xFF14B8A6),
-        SOCIAL(S.SECTION_SOCIAL, Glyph.Kind.COMMENT, 0xFFFF9F0A),
-        SHARING(S.SECTION_SHARING, Glyph.Kind.DOWNLOAD, 0xFF2BB673),
-        GHOST(S.SECTION_PRIVACY, Glyph.Kind.GHOST, 0xFF6B7280),
-        REGION(S.SECTION_REGION, Glyph.Kind.GLOBE, 0xFF1FA2FF),
-        STREAKS(S.SECTION_STREAKS, Glyph.Kind.FLAME, 0xFFFF6A2B),
-        ACCOUNT(S.ACCOUNT_TOOLS, Glyph.Kind.ACCOUNT, 0xFF6B7280),
-        LAB(S.SECTION_LAB, Glyph.Kind.FLASK, 0xFF6B7280);
+        FEED(S.SECTION_FEED, Glyph.Kind.FEED, "feed_content_fill"),
+        PLAYBACK(S.SECTION_PLAYBACK, Glyph.Kind.PLAY, "play_circle_fill"),
+        INTERFACE(S.SECTION_INTERFACE, Glyph.Kind.PALETTE, "colors_fill"),
+        SOCIAL(S.SECTION_SOCIAL, Glyph.Kind.COMMENT, "comment_fill"),
+        SHARING(S.SECTION_SHARING, Glyph.Kind.DOWNLOAD, "download_fill"),
+        GHOST(S.SECTION_PRIVACY, Glyph.Kind.GHOST, "lock_fill"),
+        REGION(S.SECTION_REGION, Glyph.Kind.GLOBE, "globe_fill"),
+        STREAKS(S.SECTION_STREAKS, Glyph.Kind.FLAME, "fire_fill"),
+        ACCOUNT(S.ACCOUNT_TOOLS, Glyph.Kind.ACCOUNT, "person_fill"),
+        LAB(S.SECTION_LAB, Glyph.Kind.FLASK, "beaker_fill");
 
         final S title;
         final Glyph.Kind icon;
-        final int color;
+        final String hostIcon;
 
-        Category(S title, Glyph.Kind icon, int color) {
+        Category(S title, Glyph.Kind icon, String hostIcon) {
             this.title = title;
             this.icon = icon;
-            this.color = color;
+            this.hostIcon = hostIcon;
         }
     }
 
@@ -461,8 +498,10 @@ public final class ModSettingsActivity extends Activity {
     private static final Setting[] SETTINGS = {
             new Setting(Category.FEED, S.GROUP_REMOVE, S.ADS, S.ADS_DESC, Prefs.ADS),
             new Setting(Category.FEED, S.GROUP_REMOVE, S.LIVE, S.LIVE_DESC, Prefs.LIVE),
+            new Setting(Category.FEED, S.GROUP_REMOVE, S.HIDE_PHOTOS, S.HIDE_PHOTOS_DESC, Prefs.HIDE_PHOTOS),
             new Setting(Category.FEED, S.GROUP_REMOVE, S.ACQUAINTANCES, S.ACQUAINTANCES_DESC, Prefs.ACQUAINTANCES),
             new Setting(Category.FEED, S.GROUP_REMOVE, S.PROMO, S.PROMO_DESC, Prefs.PROMO),
+            new Setting(Category.FEED, S.GROUP_FILTERS, S.FILTER_LANGUAGE, S.FILTER_LANGUAGE_DESC, Prefs.FILTER_LANGUAGE),
             new Setting(Category.FEED, S.GROUP_FILTERS, S.AI_CONTENT, S.AI_CONTENT_DESC, Prefs.AI_CONTENT),
             new Setting(Category.FEED, S.GROUP_FILTERS, S.OLD_VIDEOS, S.OLD_VIDEOS_DESC, Prefs.OLD_VIDEOS),
             new Setting(Category.FEED, S.GROUP_FILTERS, S.HIDE_SEEN, S.HIDE_SEEN_DESC, Prefs.HIDE_SEEN),
@@ -478,6 +517,7 @@ public final class ModSettingsActivity extends Activity {
             new Setting(Category.PLAYBACK, S.GROUP_SCREEN, S.REMEMBER_CLEAN, S.REMEMBER_CLEAN_DESC, Prefs.REMEMBER_CLEAN),
             new Setting(Category.PLAYBACK, S.GROUP_SCREEN, S.SEEKBAR, S.SEEKBAR_DESC, Prefs.SEEKBAR),
             new Setting(Category.PLAYBACK, S.GROUP_SCREEN, S.EXACT_TIME, S.EXACT_TIME_DESC, Prefs.EXACT_TIME),
+            new Setting(Category.PLAYBACK, S.GROUP_SCREEN, S.VIDEO_INFO, S.VIDEO_INFO_DESC, Prefs.VIDEO_INFO),
             new Setting(Category.PLAYBACK, S.GROUP_SCREEN, S.EXTRA_FEED_DATE, null, Prefs.EXTRA_FEED_DATE),
             new Setting(Category.PLAYBACK, S.GROUP_SCREEN, S.EXACT_COUNTS, S.EXACT_COUNTS_DESC, Prefs.EXACT_COUNTS),
             new Setting(Category.PLAYBACK, S.GROUP_SCREEN, S.PIP_FEED, S.PIP_FEED_DESC, Prefs.PIP_FEED),
@@ -489,6 +529,10 @@ public final class ModSettingsActivity extends Activity {
             new Setting(Category.INTERFACE, S.GROUP_COLORS, S.CLASSIC_EMOJI, S.CLASSIC_EMOJI_DESC, Prefs.CLASSIC_EMOJI),
             new Setting(Category.INTERFACE, S.GROUP_SCREEN, S.BURN_IN, S.BURN_IN_DESC, Prefs.BURN_IN),
             new Setting(Category.INTERFACE, S.GROUP_SCREEN, S.KEEP_BRIGHTNESS, S.KEEP_BRIGHTNESS_DESC, Prefs.KEEP_BRIGHTNESS),
+            new Setting(Category.INTERFACE, S.GROUP_NAVIGATION, S.DIM_TOP_BAR, null, Prefs.DIM_TOP_BAR),
+            new Setting(Category.INTERFACE, S.GROUP_NAVIGATION, S.DIM_BOTTOM_BAR, null, Prefs.DIM_BOTTOM_BAR),
+            new Setting(Category.INTERFACE, S.GROUP_NAVIGATION, S.HIDE_FRIENDS_TAB, null, Prefs.HIDE_FRIENDS_TAB),
+            new Setting(Category.INTERFACE, S.GROUP_NAVIGATION, S.HIDE_CREATE_TAB, null, Prefs.HIDE_CREATE_TAB),
             new Setting(Category.INTERFACE, S.GROUP_PROFILE, S.NEW_PROFILE, S.NEW_PROFILE_DESC, Prefs.NEW_PROFILE),
             new Setting(Category.INTERFACE, S.GROUP_PROFILE, S.ACCOUNT_DATE, S.ACCOUNT_DATE_DESC, Prefs.ACCOUNT_DATE),
             new Setting(Category.INTERFACE, S.GROUP_PROFILE, S.HIDE_INBOX_STORIES, S.HIDE_INBOX_STORIES_DESC, Prefs.HIDE_INBOX_STORIES),
@@ -507,6 +551,7 @@ public final class ModSettingsActivity extends Activity {
             new Setting(Category.SOCIAL, null, S.REGION_DETAILS, S.REGION_DETAILS_DESC, Prefs.REGION_DETAILS),
             new Setting(Category.SOCIAL, null, S.COMMENT_HANDLE, S.COMMENT_HANDLE_DESC, Prefs.COMMENT_HANDLE),
             new Setting(Category.SOCIAL, null, S.COMMENT_NO_LIMIT, S.COMMENT_NO_LIMIT_DESC, Prefs.COMMENT_NO_LIMIT),
+            new Setting(Category.SOCIAL, null, S.COPY_PROFILE, S.COPY_PROFILE_DESC, Prefs.COPY_PROFILE),
             new Setting(Category.SHARING, S.GROUP_MEDIA, S.NO_WATERMARK, null, Prefs.NO_WATERMARK),
             new Setting(Category.SHARING, S.GROUP_MEDIA, S.DOWNLOAD_ANY, S.DOWNLOAD_ANY_DESC, Prefs.DOWNLOAD_ANY),
             new Setting(Category.SHARING, S.GROUP_MEDIA, S.QUALITY_PICKER, S.QUALITY_PICKER_DESC, Prefs.QUALITY_PICKER),
@@ -521,6 +566,9 @@ public final class ModSettingsActivity extends Activity {
             new Setting(Category.SHARING, S.GROUP_MEDIA, S.UPLOAD_ORIGINAL, S.UPLOAD_ORIGINAL_DESC, Prefs.UPLOAD_ORIGINAL),
             new Setting(Category.SHARING, S.GROUP_LINKS, S.CLEAN_LINKS, S.CLEAN_LINKS_DESC, Prefs.CLEAN_LINKS),
             new Setting(Category.SHARING, S.GROUP_LINKS, S.EXTERNAL_BROWSER, S.EXTERNAL_BROWSER_DESC, Prefs.EXTERNAL_BROWSER),
+            new Setting(Category.SHARING, S.GROUP_LINKS, S.BIO_LINKS, S.BIO_LINKS_DESC, Prefs.BIO_LINKS),
+            new Setting(Category.SHARING, S.GROUP_LINKS, S.COMMENT_ACTIONS, S.COMMENT_ACTIONS_DESC, Prefs.COMMENT_ACTIONS),
+            new Setting(Category.SHARING, S.GROUP_LINKS, S.MESSAGE_LINKS, S.MESSAGE_LINKS_DESC, Prefs.MESSAGE_LINKS),
             new Setting(Category.SHARING, S.GROUP_LINKS, S.SCREENSHOTS, S.SCREENSHOTS_DESC, Prefs.SCREENSHOTS),
             new Setting(Category.GHOST, S.GROUP_INVISIBLE, S.GHOST_STORIES, S.GHOST_STORIES_DESC, Prefs.GHOST_STORIES),
             new Setting(Category.GHOST, S.GROUP_INVISIBLE, S.GHOST_HIGHLIGHTS, S.GHOST_HIGHLIGHTS_DESC, Prefs.GHOST_HIGHLIGHTS),
@@ -547,168 +595,381 @@ public final class ModSettingsActivity extends Activity {
             new Setting(Category.LAB, null, S.NO_LOGIN_WALL, S.NO_LOGIN_WALL_DESC, Prefs.NO_LOGIN_WALL),
             new Setting(Category.LAB, null, S.NO_HASHTAG_LIMIT, S.NO_HASHTAG_LIMIT_DESC, Prefs.NO_HASHTAG_LIMIT),
             new Setting(Category.LAB, null, S.CAMERA_EXTRAS, S.CAMERA_EXTRAS_DESC, Prefs.CAMERA_EXTRAS),
+            new Setting(Category.LAB, null, S.AB_LAB, S.AB_LAB_DESC, Prefs.AB_LAB),
     };
 
-    /**
-     * The short list on the main page: the features people come to choose. The basics (ads, LIVE,
-     * watermark) are on from the start, so they stay in "All". A {@link Category} is a row that
-     * opens its whole group.
-     */
-    private static final Object[] MAIN = {Prefs.AUTO_SCROLL, Prefs.QUALITY_PICKER, Prefs.STORY_DOWNLOAD, Category.GHOST,
-            Prefs.EXACT_TIME, Prefs.AUTHOR_REGION, Prefs.MESSAGE_TIME, Category.STREAKS, Prefs.AMOLED};
-
+    /** A single destination from the profile menu. Diagnostic details stay below the sections. */
     private View mainPage() {
-        Page page = new Page(I18n.get(S.APP_NAME), true);
-        // One quiet line instead of a status card, a big counter and tiles: the sections come first.
-        TextView statusDetail = statusLine(page.content);
-
-        LinearLayout main = new LinearLayout(this);
-        main.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout all = new LinearLayout(this);
-        all.setOrientation(LinearLayout.VERTICAL);
-        View modes = segmented(new String[]{I18n.get(S.TAB_MAIN), I18n.get(S.MODE_ALL)},
-                () -> Prefs.on(Prefs.SETTINGS_SIMPLE) ? 0 : 1, chosen -> {
-                    hideKeyboard(page.content);
-                    Prefs.set(Prefs.SETTINGS_SIMPLE, chosen == 0);
-                    View shown = chosen == 0 ? main : all;
-                    (chosen == 0 ? all : main).setVisibility(View.GONE);
-                    shown.setVisibility(View.VISIBLE);
-                    if (motion()) {
-                        shown.setAlpha(0f);
-                        shown.setTranslationY(dp(8));
-                        shown.animate().alpha(1f).translationY(0).setDuration(200).setInterpolator(EASE).start();
-                    }
-                });
-        LinearLayout.LayoutParams modeParams = new LinearLayout.LayoutParams(-1, -2);
-        modeParams.setMargins(dp(16), dp(2), dp(16), dp(14));
-        page.content.addView(modes, modeParams);
-        page.content.addView(main, new LinearLayout.LayoutParams(-1, -2));
-        page.content.addView(all, new LinearLayout.LayoutParams(-1, -2));
-        (Prefs.on(Prefs.SETTINGS_SIMPLE) ? all : main).setVisibility(View.GONE);
-        List<Runnable> counters = new ArrayList<>();
-        mainList(main, counters);
-
-        EditText search = searchBox(all);
+        Page page = new Page(I18n.get(S.MOD_SETTINGS));
+        EditText search = searchBox(page.content);
+        settingsSearch = search;
         LinearLayout groups = new LinearLayout(this);
         groups.setOrientation(LinearLayout.VERTICAL);
-        all.addView(groups, new LinearLayout.LayoutParams(-1, -2));
-        LinearLayout results = new LinearLayout(this);
-        results.setOrientation(LinearLayout.VERTICAL);
-        results.setVisibility(View.GONE);
-        all.addView(results, new LinearLayout.LayoutParams(-1, -2));
+        page.content.addView(groups, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout list = card(groups);
-        for (Category category : Category.values()) counters.add(categoryRow(list, category));
-        page.content.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(12)));
-        LinearLayout about = card(page.content);
-        LinearLayout more = row(about);
-        texts(more, I18n.get(S.MORE), String.format(locale, I18n.get(S.MORE_DESC), BuildConfig.VERSION_NAME));
-        ImageView moreChevron = new ImageView(this);
-        moreChevron.setImageDrawable(new Glyph(Glyph.Kind.CHEVRON, palette.chevron, dp(20)));
-        more.addView(moreChevron, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        more.setOnClickListener(Safe.click("settings", view -> {
+        LinearLayout list = optionsCard(groups, null);
+        TextView selectedCountry = null;
+        for (Category category : Category.values()) {
+            TextView value = navigation(list, I18n.get(category.title), null, view -> {
+                hideKeyboard(view);
+                push(categoryPage(category), true);
+            });
+            LinearLayout row = (LinearLayout) value.getParent();
+            if (category == Category.REGION) selectedCountry = value;
+            row.setPaddingRelative(dp(16), dp(12), dp(16), dp(12));
+            int side = dp(20);
+            ImageView icon = HostIcons.create(this, category.hostIcon, side, palette.icon);
+            if (icon == null) {
+                icon = new ImageView(this);
+                icon.setImageDrawable(Glyph.category(category.icon, palette.icon, side));
+                icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            }
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(side, side);
+            params.setMarginEnd(dp(8));
+            row.addView(icon, 0, params);
+        }
+        TextView homeCountry = selectedCountry;
+        updateCountry(homeCountry, Prefs.region(), S.OFF);
+        // A shortcut never enables experiments or writes a flag. The switch remains in Experiments.
+        TextView abShortcut = navigation(list, S.AB_LAB_TITLE, null, view -> {
+            if (pages.peek() != page.root || !Prefs.on(Prefs.AB_LAB)) return;
+            hideKeyboard(view);
+            push(abLabPage(), true);
+        });
+        View shortcuts = (View) abShortcut.getParent();
+        list.removeView(shortcuts);
+        list.addView(shortcuts, Category.LAB.ordinal());
+        shortcuts.setVisibility(Prefs.on(Prefs.AB_LAB) ? View.VISIBLE : View.GONE);
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout about = card(footer);
+        LinearLayout status = row(about);
+        TextView statusDetail = (TextView) texts(status, I18n.get(S.STATUS_TITLE), statusLineText()).getChildAt(1);
+        ImageView arrow = new ImageView(this);
+        arrow.setImageDrawable(new Glyph(Glyph.Kind.CHEVRON, palette.chevron, dp(18)));
+        status.addView(arrow, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        status.setOnClickListener(Safe.click("settings", v -> {
+            hideKeyboard(v);
+            push(statusPage(), true);
+        }));
+        String update = UpdateCheck.availableVersion();
+        String version = update.isEmpty() ? BuildConfig.VERSION_NAME : String.format(locale, I18n.get(S.UPDATE_FOUND), update);
+        TextView moreVersion = navigation(about, I18n.get(S.MORE), version, view -> {
             hideKeyboard(view);
             push(morePage(), true);
-        }));
-
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable s) {
-                String query = s.toString().trim().toLowerCase(locale);
-                View shown = query.isEmpty() ? groups : results;
-                View hidden = query.isEmpty() ? results : groups;
-                if (!query.isEmpty()) showResults(results, query);
-                if (shown.getVisibility() != View.VISIBLE) {
-                    hidden.setVisibility(View.GONE);
-                    shown.setVisibility(View.VISIBLE);
-                    shown.setAlpha(0f);
-                    shown.setTranslationY(dp(8));
-                    shown.animate().alpha(1f).translationY(0).setDuration(200).setInterpolator(EASE).start();
-                }
-            }
         });
+        boolean warn = SafeMode.active() || FeatureStatus.problems() > 0;
+        LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(-1, -2);
+        if (warn) spacing.bottomMargin = dp(12);
+        else spacing.topMargin = dp(12);
+        groups.addView(footer, warn ? 0 : groups.getChildCount(), spacing);
+
+        search.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+            hideKeyboard(view);
+            return true;
+        });
+        SearchResults results = new SearchResults(page, search, groups);
+        search.addTextChangedListener(results);
         page.root.setTag((Runnable) () -> {
-            statusDetail.setText(statusLineText());
-            for (Runnable refresh : counters) refresh.run();
+            // Going back preserves the query, scroll position and current prerequisites.
+            if (search.length() > 0) results.notifyDataSetChanged();
+            updateCountry(homeCountry, Prefs.region(), S.OFF);
+            shortcuts.setVisibility(Prefs.on(Prefs.AB_LAB) ? View.VISIBLE : View.GONE);
+            String latest = UpdateCheck.availableVersion();
+            String caption = latest.isEmpty() ? BuildConfig.VERSION_NAME : String.format(locale, I18n.get(S.UPDATE_FOUND), latest);
+            if (!TextUtils.equals(caption, moreVersion.getText())) moreVersion.setText(caption);
+            String line = statusLineText();
+            if (!TextUtils.equals(line, statusDetail.getText())) {
+                statusDetail.setText(line);
+                ((View) statusDetail.getParent()).setContentDescription(I18n.get(S.STATUS_TITLE) + ". " + line);
+            }
         });
         return page.root;
     }
 
-    /** The "Main" list: its switches and groups, then the region and the color. */
-    private void mainList(LinearLayout parent, List<Runnable> syncs) {
-        LinearLayout card = card(parent);
-        for (Object entry : MAIN) {
-            if (entry instanceof Category) {
-                Category category = (Category) entry;
-                boolean ghost = category == Category.GHOST;
-                TextView count = navigation(card, I18n.get(ghost ? S.SECTION_GHOST : category.title), null,
-                        view -> push(categoryPage(category), true));
-                syncs.add(() -> {
-                    // Invisible mode counts only its own switches, not the whole privacy page.
-                    int total = 0;
-                    int enabled = 0;
-                    for (Setting setting : SETTINGS) {
-                        if (ghost ? setting.group != S.GROUP_INVISIBLE : setting.category != category) continue;
-                        total++;
-                        if (Prefs.on(setting.key)) enabled++;
-                    }
-                    count.setText(total == 1 ? (enabled == 1 ? "" : I18n.get(S.OFF))
-                            : String.format(locale, I18n.get(S.ENABLED_COUNT), enabled, total));
-                });
-                continue;
-            }
-            String key = (String) entry;
-            Setting setting = null;
-            for (Setting candidate : SETTINGS) if (candidate.key.equals(key)) setting = candidate;
-            if (setting == null) continue;
-            View row = toggle(card, setting.title, setting.description, key);
-            // The same switch can change on its group's page; keep this one in step.
-            syncs.add(() -> {
-                for (int index = 0; index < ((LinearLayout) row).getChildCount(); index++) {
-                    View child = ((LinearLayout) row).getChildAt(index);
-                    if (child instanceof Toggle && ((Toggle) child).checked() != Prefs.on(key)) {
-                        ((Toggle) child).setChecked(Prefs.on(key), false);
-                    }
-                }
-            });
+    /** Search is navigation only. Hidden children lead to their parent without enabling it. */
+    private static final class SearchRow {
+        final Category category;
+        final S title;
+        final S parent;
+        final SettingsSearch match;
+
+        SearchRow(Setting setting) {
+            category = setting.category;
+            title = setting.title;
+            parent = category == Category.REGION ? S.REGION : null;
+            S compact = SettingStyle.title(title);
+            S hint = SettingStyle.hint(title, setting.description);
+            match = new SettingsSearch(setting.key, I18n.get(title), I18n.get(category.title),
+                    setting.description == null ? null : I18n.get(setting.description),
+                    setting.group == null ? null : I18n.get(setting.group),
+                    compact == title ? null : I18n.get(compact),
+                    hint == null || hint == setting.description ? null : I18n.get(hint));
         }
 
-        header(parent, I18n.get(S.PICKS));
-        LinearLayout picks = card(parent);
-        TextView region = navigation(picks, I18n.get(S.REGION), null, view -> push(categoryPage(Category.REGION), true));
-        TextView accent = navigation(picks, I18n.get(S.ACCENT_SHORT), null, view -> push(colorPage(), true));
-        syncs.add(() -> {
-            String code = Prefs.region();
-            String flag = RegionFlag.of(code);
-            boolean set = Regions.find(code) != null;
-            region.setText(set ? code.toUpperCase(Locale.ROOT) : I18n.get(S.OFF));
-            region.setCompoundDrawablePadding(dp(6));
-            region.setCompoundDrawablesRelative(set && flag != null ? new FlagDot(flag, dp(16)) : null, null, null, null);
-            boolean own = Prefs.on(Prefs.ACCENT);
-            int rgb = (int) Prefs.number(Prefs.ACCENT_COLOR) & 0xFFFFFF;
-            accent.setText(own ? String.format(Locale.ROOT, "#%06X", rgb) : I18n.get(S.OFF));
-            GradientDrawable dot = null;
-            if (own) {
-                dot = new GradientDrawable();
-                dot.setShape(GradientDrawable.OVAL);
-                dot.setColor(0xFF000000 | rgb);
-                dot.setBounds(0, 0, dp(14), dp(14));
+        SearchRow(Category category, S title, S parent) {
+            this.category = category;
+            this.title = title;
+            this.parent = parent;
+            match = SettingsSearch.extra(title, section());
+        }
+
+        S section() { return category == null ? S.MORE : category.title; }
+    }
+
+    private static List<SearchRow> searchIndex() {
+        List<SearchRow> index = new ArrayList<>();
+        for (Setting setting : SETTINGS) {
+            Category category = setting.category;
+            if (Prefs.REGION_LANGUAGE.equals(setting.key)) index.add(new SearchRow(category, S.REGION, null));
+            if (Prefs.AUTO_SCROLL.equals(setting.key)) index.add(new SearchRow(category, S.DOUBLE_TAP_ACTION, null));
+            index.add(new SearchRow(setting));
+            for (S title : SettingsSearch.related(setting.key)) {
+                index.add(new SearchRow(category, title, setting.title));
             }
-            accent.setCompoundDrawablePadding(dp(6));
-            accent.setCompoundDrawablesRelative(dot, null, null, null);
+            if (Prefs.SELF_REPOST.equals(setting.key)) index.add(new SearchRow(category, S.REPOST_PURGE, null));
+        }
+        for (S title : new S[]{S.STATUS_TITLE, S.VERSION, S.UPDATE_CHECK, S.UPDATE_CHECK_NOW,
+                S.BACKUP_EXPORT, S.BACKUP_IMPORT, S.SOURCE_CODE, S.BUG_REPORT, S.RESET_ALL}) {
+            index.add(new SearchRow(null, title, null));
+        }
+        return index;
+    }
+
+    /** The results use a separate viewport below the search field. Only visible rows need
+     * views, even for a one-letter query. No index or list exists until the first search. */
+    private final class SearchResults extends android.widget.BaseAdapter implements Runnable, TextWatcher {
+        private final Page page;
+        private final EditText field;
+        private final LinearLayout groups;
+        private final List<Object> rows = new ArrayList<>();
+        private List<SearchRow> index;
+        private android.widget.ListView list;
+        private boolean queued;
+
+        SearchResults(Page page, EditText field, LinearLayout groups) {
+            this.page = page;
+            this.field = field;
+            this.groups = groups;
+        }
+
+        @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+        @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+
+        @Override public void afterTextChanged(Editable s) {
+            syncBackCallback();
+            if (s.length() == 0) {
+                field.removeCallbacks(this);
+                queued = false;
+                clearResults();
+            } else if (!queued) {
+                queued = true;
+                field.postOnAnimation(this);
+            }
+        }
+
+        private void clearResults() {
+            if (list != null) {
+                list.setVisibility(View.GONE);
+                rows.clear();
+                notifyDataSetChanged();
+            }
+            groups.setVisibility(View.VISIBLE);
+            page.scroll.scrollTo(0, 0);
+        }
+
+        @Override public void run() {
+            queued = false;
+            if (pages.peek() != page.root || !field.isAttachedToWindow()) return;
+            String[] terms = SettingsSearch.terms(field.getText().toString());
+            if (terms.length == 0) {
+                clearResults();
+                return;
+            }
+            if (index == null) index = searchIndex();
+            if (list == null) createList();
+            rows.clear();
+            S shown = null;
+            for (SearchRow result : index) {
+                if (!result.match.matches(terms)) continue;
+                if (shown != result.section()) {
+                    shown = result.section();
+                    rows.add(shown);
+                }
+                rows.add(result);
+            }
+            if (rows.isEmpty()) rows.add(S.NOTHING_FOUND);
+            groups.setVisibility(View.GONE);
+            page.scroll.scrollTo(0, 0);
+            page.onInsetsChanged.run();
+            list.setVisibility(View.VISIBLE);
+            notifyDataSetChanged();
+            list.setSelection(0);
+        }
+
+        private void createList() {
+            list = new android.widget.ListView(ModSettingsActivity.this);
+            list.setDivider(null);
+            list.setSelector(new ColorDrawable(0));
+            list.setVerticalScrollBarEnabled(false);
+            list.setPadding(dp(8), 0, dp(8), 0);
+            list.setAdapter(this);
+            list.setOnItemClickListener((parent, view, position, id) -> Safe.run("settings search", () -> {
+                if (queued || position >= rows.size() || !isEnabled(position) || pages.peek() != page.root) return;
+                SearchRow result = (SearchRow) rows.get(position);
+                hideKeyboard(field);
+                if (result.title == S.STATUS_TITLE) {
+                    push(statusPage(), true);
+                } else {
+                    View next = result.category == null ? morePage() : categoryPage(result.category);
+                    push(next, true);
+                    revealSetting(next, result);
+                }
+            }).run());
+            page.listBelow((View) field.getParent(), list, 8);
+        }
+
+        @Override public int getCount() { return rows.size(); }
+        @Override public Object getItem(int position) { return rows.get(position); }
+        @Override public long getItemId(int position) { return position; }
+        @Override public boolean areAllItemsEnabled() { return false; }
+        @Override public boolean isEnabled(int position) { return rows.get(position) instanceof SearchRow; }
+
+        @Override public int getViewTypeCount() { return 3; }
+        @Override public int getItemViewType(int position) {
+            return isEnabled(position) ? 0 : rows.get(position) == S.NOTHING_FOUND ? 2 : 1;
+        }
+
+        @Override public View getView(int position, View recycled, android.view.ViewGroup parent) {
+            TextView label = (TextView) recycled;
+            int type = getItemViewType(position);
+            if (label == null) {
+                label = new TextView(ModSettingsActivity.this);
+                label.setTypeface(type == 2 ? Fonts.regular(label.getContext()) : Fonts.semibold(label.getContext()));
+                label.setTextSize(type == 0 ? 16 : type == 1 ? 13 : 15);
+                label.setTextColor(type == 0 ? palette.textPrimary : type == 1 ? palette.textTertiary : palette.textSecondary);
+                label.setGravity(type == 2 ? Gravity.CENTER : Gravity.START | Gravity.CENTER_VERTICAL);
+                if (type == 0) {
+                    label.setMinHeight(dp(53));
+                    label.setPaddingRelative(dp(16), dp(12), dp(16), dp(12));
+                    label.setCompoundDrawablePadding(dp(12));
+                    label.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
+                            new Glyph(Glyph.Kind.CHEVRON, palette.chevron, dp(18)), null);
+                } else {
+                    label.setPadding(dp(16), dp(type == 1 ? 16 : 32), dp(16), dp(8));
+                    if (type == 1 && Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
+                }
+            }
+            if (type == 0) {
+                boolean first = position == 0 || !isEnabled(position - 1);
+                boolean last = position == rows.size() - 1 || !isEnabled(position + 1);
+                listBackground(label, first, last);
+                S key = ((SearchRow) rows.get(position)).title;
+                String title = I18n.get(key);
+                S required = SettingsSearch.prerequisite(key);
+                if (required == null) {
+                    label.setText(title);
+                } else {
+                    // Keep the secondary line in the same recycled, accessible row.
+                    android.text.SpannableString text = new android.text.SpannableString(
+                            title + "\n" + SettingsSearch.prerequisiteHint(required));
+                    int from = title.length() + 1;
+                    text.setSpan(new android.text.style.RelativeSizeSpan(0.875f), from, text.length(),
+                            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    text.setSpan(new android.text.style.ForegroundColorSpan(palette.textSecondary), from, text.length(),
+                            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    label.setText(text);
+                }
+            } else {
+                label.setText(I18n.get((S) rows.get(position)));
+            }
+            return label;
+        }
+    }
+
+    private void revealSetting(View page, SearchRow result) {
+        S required = SettingsSearch.prerequisite(result.title);
+        View row = page.findViewWithTag(required == null ? result.title : required);
+        if ((row == null || row.getVisibility() != View.VISIBLE) && result.parent != null) {
+            row = page.findViewWithTag(result.parent);
+        }
+        if ((row == null || row.getVisibility() != View.VISIBLE) && result.category == Category.REGION) {
+            row = page.findViewWithTag(S.REGION);
+        }
+        if (row == null || row.getVisibility() != View.VISIBLE) return;
+        View target = row;
+        View content = (View) page.getTag(R_ID_CONTENT);
+        if (content == null || !(content.getParent() instanceof ScrollView)) return;
+        ScrollView scroll = (ScrollView) content.getParent();
+        target.post(() -> {
+            if (pages.peek() != page || !target.isShown()) return;
+            android.graphics.Rect bounds = new android.graphics.Rect();
+            target.getDrawingRect(bounds);
+            scroll.offsetDescendantRectToMyCoords(target, bounds);
+            int room = scroll.getHeight() - scroll.getPaddingTop() - scroll.getPaddingBottom();
+            scroll.scrollTo(0, Math.max(0, bounds.top - scroll.getPaddingTop() - Math.max(0, (room - bounds.height()) / 2)));
+            if (motion()) {
+                target.setPressed(true);
+                target.postDelayed(() -> target.setPressed(false), 350);
+            }
+            target.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);
         });
-        for (Runnable sync : syncs) sync.run();
     }
 
     /** Version, backup and the source code: things looked for once in a while, one row on the main page. */
     private View morePage() {
-        Page page = new Page(I18n.get(S.MORE), false);
+        Page page = new Page(I18n.get(S.MORE));
         LinearLayout about = page.card();
-        navigation(about, I18n.get(S.VERSION), BuildConfig.VERSION_NAME, null);
-        navigation(about, I18n.get(S.BACKUP_EXPORT), null, view -> openSheet(exportSheet()));
-        navigation(about, I18n.get(S.BACKUP_IMPORT), null, view -> push(importPage(), true));
-        navigation(about, I18n.get(S.SOURCE_CODE), null, view -> {
+        navigation(about, S.VERSION, BuildConfig.VERSION_NAME, null);
+        toggle(about, S.UPDATE_CHECK, S.UPDATE_CHECK_DESC, Prefs.UPDATE_CHECK);
+        String cachedUpdate = UpdateCheck.availableVersion();
+        TextView[] checkValue = new TextView[1];
+        checkValue[0] = navigation(about, S.UPDATE_CHECK_NOW,
+                cachedUpdate.isEmpty() ? null : String.format(locale, I18n.get(S.UPDATE_FOUND), cachedUpdate),
+                view -> {
+                    String ready = UpdateCheck.availableVersion();
+                    if (!ready.isEmpty() && checkValue[0].getTag() == Boolean.TRUE) {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(UpdateCheck.availableUrl())));
+                        } catch (RuntimeException ignored) { }
+                        return;
+                    }
+                    TextView status = checkValue[0];
+                    if (status.getTag() == Boolean.FALSE) return;
+                    status.setTag(Boolean.FALSE);
+                    status.setText(I18n.get(S.UPDATE_CHECKING));
+                    status.setTextColor(palette.textSecondary);
+                    java.lang.ref.WeakReference<TextView> target = new java.lang.ref.WeakReference<>(status);
+                    int accent = palette.accent;
+                    UpdateCheck.checkAsync(result -> {
+                        TextView label = target.get();
+                        if (label == null || !label.isAttachedToWindow()) return;
+                        if (result != null && result.newer) {
+                            label.setText(String.format(I18n.locale(), I18n.get(S.UPDATE_FOUND), result.versionName));
+                            label.setTextColor(accent);
+                            label.setTag(Boolean.TRUE);
+                        } else {
+                            label.setText(I18n.get(result == null ? S.UPDATE_FAILED : S.UPDATE_LATEST));
+                            label.setTag(null);
+                        }
+                    });
+                });
+        if (!cachedUpdate.isEmpty()) {
+            checkValue[0].setTextColor(palette.accent);
+            checkValue[0].setTag(Boolean.TRUE);
+        }
+        navigation(about, S.BACKUP_EXPORT, null, view -> openSheet(exportSheet()));
+        navigation(about, S.BACKUP_IMPORT, null, view -> push(importPage(), true));
+        TextView undoValue = navigation(about, S.BACKUP_UNDO, null, view -> {
+            SettingsBackup last = lastImport;
+            if (last != null) reviewChanges(page.root, () -> Prefs.reviewUndo(last), true);
+        });
+        View undo = (View) undoValue.getParent();
+        Runnable syncImport = () -> undo.setVisibility(lastImport == null ? View.GONE : View.VISIBLE);
+        syncImport.run();
+        page.root.setTag(syncImport);
+        navigation(about, S.SOURCE_CODE, null, view -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_URL)));
             } catch (RuntimeException ignored) { }
@@ -716,9 +977,10 @@ public final class ModSettingsActivity extends Activity {
         page.content.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(12)));
         LinearLayout help = page.card();
         LinearLayout report = row(help);
+        report.setTag(S.BUG_REPORT);
         texts(report, I18n.get(S.BUG_REPORT), I18n.get(S.BUG_REPORT_DESC));
         report.setOnClickListener(Safe.click("settings", view -> openSheet(reportSheet())));
-        navigation(help, I18n.get(S.RESET_ALL), null, view -> openSheet(resetSheet()));
+        navigation(help, S.RESET_ALL, null, view -> openSheet(resetSheet()));
         return page.root;
     }
 
@@ -737,54 +999,67 @@ public final class ModSettingsActivity extends Activity {
         texts(cancel, getString(android.R.string.cancel), null);
         cancel.setOnClickListener(Safe.click("settings", view -> closeSheet()));
         android.content.Context app = getApplicationContext();
-        new Thread(Safe.run("repost cleaner", () -> {
-            java.util.List<RepostCleaner.Repost> reposts;
+        java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor(
+                task -> new Thread(task, "tpx-reposts"));
+        sheetCleanup = worker::shutdownNow;
+        java.util.function.Consumer<Runnable> update = task -> runOnUiThread(Safe.run("repost progress", () -> {
+            if (!worker.isShutdown() && !isFinishing() && !isDestroyed() && content.isAttachedToWindow()) task.run();
+        }));
+        worker.execute(Safe.run("repost count", () -> {
+            RepostCleaner.Batch batch;
             try {
-                reposts = RepostCleaner.list(app);
+                batch = RepostCleaner.list(app, () -> !worker.isShutdown(), count -> update.accept(() ->
+                        status.setText(String.format(locale, I18n.get(S.REPOST_PURGE_FOUND), count))));
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                return;
             } catch (Exception error) {
-                RuntimeLog.log("repost cleaner: list failed, " + error);
-                runOnUiThread(Safe.run("repost cleaner", () -> status.setText(String.format(locale, I18n.get(S.REPOST_PURGE_STOPPED), 0))));
+                S message = error instanceof RepostCleaner.AccountChanged
+                        ? S.REPOST_ACCOUNT_CHANGED : S.REPOST_PURGE_INCOMPLETE;
+                update.accept(() -> status.setText(I18n.get(message)));
                 return;
             }
-            runOnUiThread(Safe.run("repost cleaner", () -> {
-                if (reposts.isEmpty()) {
+            update.accept(() -> {
+                int total = batch.items.size();
+                if (total == 0) {
                     status.setText(I18n.get(S.REPOST_PURGE_NONE));
                     return;
                 }
-                status.setText(String.format(locale, I18n.get(S.REPOST_PURGE_CONFIRM), reposts.size()));
+                status.setText(String.format(locale, I18n.get(S.REPOST_PURGE_CONFIRM), total));
                 remove.setVisibility(View.VISIBLE);
-                remove.setOnClickListener(Safe.click("settings", view -> {
+                remove.setOnClickListener(Safe.click("confirm repost removal", view -> {
+                    if (worker.isShutdown() || !remove.isShown() || !remove.isEnabled()) return;
+                    remove.setEnabled(false);
                     remove.setVisibility(View.GONE);
-                    removeReposts(app, reposts, status);
+                    status.setText(String.format(locale, I18n.get(S.REPOST_PURGE_PROGRESS), 0, total));
+                    worker.execute(Safe.run("repost removal", () -> {
+                        int[] completed = {0};
+                        RepostCleaner.Progress progress = new RepostCleaner.Progress() {
+                            @Override public boolean wanted() { return !worker.isShutdown(); }
+
+                            @Override public void removed(int done) {
+                                completed[0] = done;
+                                update.accept(() -> status.setText(String.format(locale,
+                                        I18n.get(S.REPOST_PURGE_PROGRESS), done, total)));
+                            }
+                        };
+                        try {
+                            int done = RepostCleaner.remove(app, batch, progress);
+                            update.accept(() -> status.setText(String.format(locale, I18n.get(done == total
+                                    ? S.REPOST_PURGE_PROGRESS : S.REPOST_PURGE_STOPPED), done, total)));
+                        } catch (InterruptedException stopped) {
+                            Thread.currentThread().interrupt();
+                        } catch (RepostCleaner.AccountChanged changed) {
+                            update.accept(() -> status.setText(I18n.get(S.REPOST_ACCOUNT_CHANGED)));
+                        } catch (Exception error) {
+                            update.accept(() -> status.setText(String.format(locale,
+                                    I18n.get(S.REPOST_PURGE_STOPPED), completed[0])));
+                        }
+                    }));
                 }));
-            }));
-        }), "tpx-reposts").start();
+            });
+        }));
         return content;
-    }
-
-    private void removeReposts(android.content.Context app, java.util.List<RepostCleaner.Repost> reposts, TextView status) {
-        int total = reposts.size();
-        new Thread(Safe.run("repost cleaner", () -> {
-            int removed = 0;
-            try {
-                removed = RepostCleaner.remove(app, reposts, new RepostCleaner.Progress() {
-                    @Override public boolean wanted() { return status.isAttachedToWindow(); }
-
-                    @Override public void removed(int done) {
-                        runOnUiThread(Safe.run("repost cleaner", () ->
-                                status.setText(String.format(locale, I18n.get(S.REPOST_PURGE_PROGRESS), done, total))));
-                    }
-                });
-            } catch (Exception error) {
-                RuntimeLog.log("repost cleaner: stopped, " + error);
-            }
-            int done = removed;
-            runOnUiThread(Safe.run("repost cleaner", () -> {
-                String text = String.format(locale, I18n.get(done == total ? S.REPOST_PURGE_PROGRESS : S.REPOST_PURGE_STOPPED), done, total);
-                status.setText(text);
-                android.widget.Toast.makeText(app, text, android.widget.Toast.LENGTH_SHORT).show();
-            }));
-        }), "tpx-reposts").start();
     }
 
     /** Asks before putting every setting back to its default (idea by RSR1337, PR #14). */
@@ -799,6 +1074,7 @@ public final class ModSettingsActivity extends Activity {
         texts(reset, I18n.get(S.RESET_ALL), null);
         reset.setOnClickListener(Safe.click("settings", view -> {
             closeSheet();
+            lastImport = null;
             Prefs.reset();
             android.widget.Toast.makeText(this, I18n.get(S.RESET_DONE), android.widget.Toast.LENGTH_SHORT).show();
         }));
@@ -849,45 +1125,10 @@ public final class ModSettingsActivity extends Activity {
                 } catch (RuntimeException tooLarge) {
                     // The clipboard refuses very large texts; saving to a file still works.
                 }
-                android.widget.Toast.makeText(this, I18n.get(done ? S.REPORT_COPIED : S.DL_FAILED),
+                android.widget.Toast.makeText(this, I18n.get(done ? S.REPORT_COPIED : S.COPY_FAILED),
                         android.widget.Toast.LENGTH_SHORT).show();
             });
         }), "tpx-report").start();
-    }
-
-    /** "Module is running · TikTok 47.4.3 · 47 of 115 on", with the state dot; opens the feature status. */
-    private TextView statusLine(LinearLayout content) {
-        LinearLayout line = new LinearLayout(this);
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        line.setPadding(dp(14), dp(6), dp(12), dp(6));
-        line.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null, rounded(0xFFFFFFFF, dp(10))));
-        line.setClickable(true);
-        line.setFocusable(true);
-        line.setOnClickListener(Safe.click("settings", view -> {
-            hideKeyboard(view);
-            push(statusPage(), true);
-        }));
-        View dot = new View(this);
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(FeatureStatus.problems() == 0 && !SafeMode.active() ? 0xFF2BB673 : 0xFFFF9F0A);
-        dot.setBackground(circle);
-        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(7), dp(7));
-        dotParams.setMarginEnd(dp(10));
-        line.addView(dot, dotParams);
-        TextView text = new TextView(this);
-        text.setText(statusLineText());
-        text.setTextColor(palette.textSecondary);
-        text.setTextSize(13.5f);
-        text.setTypeface(Fonts.regular(this));
-        line.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
-        ImageView chevron = new ImageView(this);
-        chevron.setImageDrawable(new Glyph(Glyph.Kind.CHEVRON, palette.chevron, dp(16)));
-        line.addView(chevron, new LinearLayout.LayoutParams(dp(16), dp(16)));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(dp(10), 0, dp(10), dp(10));
-        content.addView(line, params);
-        return text;
     }
 
     private String statusLineText() {
@@ -902,21 +1143,18 @@ public final class ModSettingsActivity extends Activity {
         return enabled;
     }
 
-    private static boolean on(String[] keys) {
-        for (String key : keys) if (!Prefs.on(key)) return false;
-        return true;
-    }
-
     /** Feature names as Module installs them, shown with the setting they belong to. */
     private static final String[][] FEATURE_TITLES = {
+            {"profile menu", "MOD_SETTINGS"}, {"navigation bars", "GROUP_NAVIGATION"},
             {"feed filter", "ADS"}, {"search ads", "PROMO"}, {"rendered ads", "ADS"}, {"startup ads", "ADS"},
             {"LIVE button", "LIVE"}, {"seekbar", "SEEKBAR"}, {"remember clear display", "REMEMBER_CLEAN"},
+                {"edge speed", "HOLD_SPEED"},
             {"resume position", "RESUME_POSITION"}, {"playback speed", "REMEMBER_SPEED"}, {"downloads plus", "QUALITY_PICKER"}, {"auto-scroll", "AUTO_SCROLL"}, {"comment media", "COMMENT_MEDIA"},
             {"comment copy", "COPY_COMMENT"}, {"external browser", "EXTERNAL_BROWSER"},
             {"interface", "HIDE_INBOX_STORIES"}, {"overlay", "OVERLAY_OPACITY"}, {"accent color", "ACCENT"},
             {"seen videos", "HIDE_SEEN"}, {"author region", "AUTHOR_REGION"}, {"comment author", "COMMENT_HANDLE"}, {"comment limit", "COMMENT_NO_LIMIT"}, {"offline videos", "OFFLINE_MORE"}, {"exact time", "EXACT_TIME"}, {"exact counts", "EXACT_COUNTS"}, {"keep brightness", "KEEP_BRIGHTNESS"}, {"device checks", "HIDE_ROOT"}, {"playback quality", "PREFER_H264"}, {"photo quality", "PHOTO_BEST"}, {"trackers", "NO_TRACKERS"}, {"analytics", "NO_TIKTOK_ANALYTICS"}, {"comment translation", "AUTO_TRANSLATE"}, {"downloads", "NO_WATERMARK"}, {"clean links", "CLEAN_LINKS"},
             {"invisible mode", "SECTION_GHOST"}, {"region", "REGION"}, {"recommendation", "REGION_LANGUAGE"},
-            {"A/B overrides", "EXTRA_FEATURES"}, {"auto streaks", "AUTO_STREAK"}, {"streak sticker", "STREAK_STICKER"},
+            {"A/B overrides", "AB_LAB_TITLE"}, {"auto streaks", "AUTO_STREAK"}, {"streak sticker", "STREAK_STICKER"},
             {"friend card", "ACQUAINTANCES"}, {"unmute", "UNMUTE"}, {"font", "FONT"}, {"privacy", "SECTION_PRIVACY"},
             {"refresh rate", "REFRESH_RATE"}, {"story download", "STORY_DOWNLOAD"}, {"avatar download", "AVATAR_DOWNLOAD"},
             {"message time", "MESSAGE_TIME"}, {"chat menu", "CHAT_STICKER"}, {"hd upload", "HD_UPLOAD"},
@@ -924,7 +1162,7 @@ public final class ModSettingsActivity extends Activity {
             {"unsent messages", "KEEP_UNSENT"}, {"double tap like", "DOUBLE_TAP_ACTION"}, {"hold repost", "BLOCK_HOLD_REPOST"}, {"LIVE record", "LIVE_RECORD"}};
 
     private View statusPage() {
-        Page page = new Page(I18n.get(S.STATUS_TITLE), true);
+        Page page = new Page(I18n.get(S.STATUS_TITLE));
         LinearLayout card = page.card();
         for (String feature : FeatureStatus.features()) {
             String title = null;
@@ -943,31 +1181,33 @@ public final class ModSettingsActivity extends Activity {
             LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(8), dp(8));
             dotParams.setMarginEnd(dp(14));
             row.addView(dot, dotParams);
-            // The reason stays in English: it is for issue reports.
-            texts(row, title, (problem == null ? I18n.get(S.STATUS_OK) : I18n.get(S.STATUS_PROBLEM)) + " · " + feature
-                    + (problem == null ? "" : "\n" + problem));
+            // Keep the diagnostic detail for failures. Healthy rows only need the translated label.
+            String detail = problem == null ? I18n.get(S.STATUS_OK) : I18n.get(S.STATUS_PROBLEM);
+            if (problem != null) detail += " · " + feature;
+            texts(row, title, problem == null ? detail : detail + "\n" + problem);
         }
         page.footer(I18n.get(S.STATUS_FOOTER));
         return page.root;
     }
 
     private String statusText() {
-        String tiktok;
-        try {
-            tiktok = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (Exception error) {
-            tiktok = "?";
+        if (hostVersion == null) {
+            try {
+                hostVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception error) {
+                hostVersion = "?";
+            }
         }
         int problems = FeatureStatus.problems();
         String features = problems == 0 ? I18n.get(S.STATUS_ALL_OK) : String.format(locale, I18n.get(S.STATUS_SOME), problems);
-        return "TikTok " + tiktok + " · " + features;
+        return "TikTok " + hostVersion + " · " + features;
     }
 
     private EditText searchBox(LinearLayout parent) {
         LinearLayout searchBox = new LinearLayout(this);
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
         searchBox.setPadding(dp(12), 0, dp(12), 0);
-        searchBox.setBackground(rounded(palette.field, dp(12)));
+        searchBox.setBackground(rounded(palette.field, dp(8)));
         ImageView glass = new ImageView(this);
         glass.setImageDrawable(new Glyph(Glyph.Kind.SEARCH, palette.textSecondary, dp(18)));
         searchBox.addView(glass, new LinearLayout.LayoutParams(dp(18), dp(18)));
@@ -981,127 +1221,29 @@ public final class ModSettingsActivity extends Activity {
         search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         search.setPaddingRelative(dp(8), 0, 0, 0);
-        searchBox.addView(search, new LinearLayout.LayoutParams(0, dp(46), 1));
-        LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(-1, dp(46));
-        boxParams.setMargins(dp(16), dp(10), dp(16), dp(12));
+        search.setTypeface(Fonts.regular(this));
+        int height = dp(48);
+        searchBox.addView(search, new LinearLayout.LayoutParams(0, height, 1));
+        ImageView clear = new ImageView(this);
+        clear.setContentDescription(I18n.get(S.SEARCH_CLEAR));
+        clear.setImageDrawable(new Glyph(Glyph.Kind.CLOSE, palette.textSecondary, dp(20)));
+        clear.setScaleType(ImageView.ScaleType.CENTER);
+        clear.setVisibility(View.GONE);
+        clear.setOnClickListener(v -> {
+            search.setText("");
+            search.requestFocus();
+        });
+        searchBox.setPaddingRelative(dp(12), 0, 0, 0);
+        searchBox.addView(clear, new LinearLayout.LayoutParams(dp(48), height));
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) { clear.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE); }
+        });
+        LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(-1, height);
+        boxParams.setMargins(dp(8), dp(2), dp(8), dp(12));
         parent.addView(searchBox, boxParams);
         return search;
-    }
-
-    /**
-     * A group row: a thin grey icon, the name, and a row of dots, one per switch in the group,
-     * filled for those that are on. The region group shows the chosen country instead.
-     */
-    private Runnable categoryRow(LinearLayout card, Category category) {
-        LinearLayout row = row(card);
-        ImageView icon = new ImageView(this);
-        icon.setImageDrawable(new Glyph(category.icon, palette.textSecondary, dp(20)));
-        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(20), dp(20));
-        iconParams.setMarginEnd(dp(14));
-        row.addView(icon, iconParams);
-        LinearLayout texts = texts(row, I18n.get(category.title), null);
-        texts.setContentDescription(I18n.get(category.title) + ". " + categorySummary(category));
-        TextView value = null;
-        Meter meter = null;
-        if (category == Category.REGION) {
-            // A small chip: round flag + country code, or "Off".
-            value = new TextView(this);
-            value.setTextSize(12.5f);
-            value.setBackground(rounded(palette.pressed, dp(8)));
-            value.setPadding(dp(8), dp(4), dp(9), dp(4));
-            value.setCompoundDrawablePadding(dp(6));
-            value.setGravity(Gravity.CENTER_VERTICAL);
-            value.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            row.addView(value);
-        } else {
-            meter = new Meter(this, palette.textPrimary, palette.textSecondary, palette.pressed);
-            row.addView(meter);
-        }
-        ImageView chevron = new ImageView(this);
-        chevron.setImageDrawable(new Glyph(Glyph.Kind.CHEVRON, palette.chevron, dp(18)));
-        LinearLayout.LayoutParams chevronParams = new LinearLayout.LayoutParams(dp(18), dp(18));
-        chevronParams.setMarginStart(dp(10));
-        row.addView(chevron, chevronParams);
-        row.setOnClickListener(Safe.click("settings", view -> {
-            hideKeyboard(view);
-            push(categoryPage(category), true);
-        }));
-        TextView regionValue = value;
-        Meter dots = meter;
-        Runnable refresh = () -> {
-            texts.setContentDescription(I18n.get(category.title) + ". " + categorySummary(category));
-            if (regionValue != null) {
-                String code = Prefs.region();
-                String flag = RegionFlag.of(code);
-                boolean set = Regions.find(code) != null;
-                regionValue.setText(set ? code.toUpperCase(Locale.ROOT) : I18n.get(S.OFF));
-                regionValue.setTextColor(set ? palette.textPrimary : palette.textSecondary);
-                regionValue.setTypeface(set ? Fonts.semibold(this) : Fonts.regular(this));
-                regionValue.setLetterSpacing(set ? 0.04f : 0f);
-                regionValue.setCompoundDrawablesRelative(set && flag != null ? new FlagDot(flag, dp(14)) : null,
-                        null, null, null);
-            }
-            if (dots == null) return;
-            int total = 0;
-            int enabled = 0;
-            for (Setting setting : SETTINGS) {
-                if (setting.category != category) continue;
-                total++;
-                if (Prefs.on(setting.key)) enabled++;
-            }
-            dots.set(enabled, total);
-        };
-        refresh.run();
-        return refresh;
-    }
-
-    private String categorySummary(Category category) {
-        if (category == Category.REGION) return regionLabel();
-        int total = 0;
-        int enabled = 0;
-        for (Setting setting : SETTINGS) {
-            if (setting.category != category) continue;
-            total++;
-            if (Prefs.on(setting.key)) enabled++;
-        }
-        return String.format(locale, I18n.get(S.ENABLED_COUNT), enabled, total);
-    }
-
-    private void showResults(LinearLayout results, String query) {
-        results.removeAllViews();
-        LinearLayout card = null;
-        String gestures = I18n.get(S.DOUBLE_TAP_ACTION) + " " + I18n.get(S.NO_DOUBLE_TAP_LIKE)
-                + " " + I18n.get(S.DOUBLE_TAP_COMMENTS) + " " + I18n.get(S.DOUBLE_TAP_LIKE);
-        if (gestures.toLowerCase(locale).contains(query)) {
-            card = card(results);
-            doubleTapRow(card);
-        }
-        if (I18n.get(S.REPOST_PURGE).toLowerCase(locale).contains(query)) {
-            if (card == null) card = card(results);
-            navigation(card, I18n.get(S.REPOST_PURGE), null, view -> {
-                hideKeyboard(view);
-                push(categoryPage(Category.ACCOUNT), true);
-            });
-        }
-        for (Setting setting : SETTINGS) {
-            String title = I18n.get(setting.title);
-            String description = setting.description == null ? "" : I18n.get(setting.description);
-            String group = I18n.get(setting.category.title);
-            if (!(title + " " + description + " " + group).toLowerCase(locale).contains(query)
-                    && !(java.util.Arrays.asList(Prefs.EXTRA_GROUPS).contains(setting.key)
-                    && I18n.get(S.EXTRA_FEATURES).toLowerCase(locale).contains(query))) continue;
-            if (card == null) card = card(results);
-            toggle(card, setting.title, setting.description, setting.key);
-        }
-        if (card == null) {
-            TextView empty = new TextView(this);
-            empty.setText(I18n.get(S.NOTHING_FOUND));
-            empty.setTextColor(palette.textSecondary);
-            empty.setTextSize(15);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(dp(24), dp(32), dp(24), dp(32));
-            results.addView(empty);
-        }
     }
 
     private static S doubleTapLabel(String action) {
@@ -1111,7 +1253,7 @@ public final class ModSettingsActivity extends Activity {
 
     /** The gesture is a choice, not a boolean. Keep it outside the switch counters. */
     private TextView doubleTapRow(LinearLayout card) {
-        TextView value = navigation(card, I18n.get(S.DOUBLE_TAP_ACTION), I18n.get(doubleTapLabel(Prefs.doubleTapAction())),
+        TextView value = navigation(card, S.DOUBLE_TAP_ACTION, I18n.get(doubleTapLabel(Prefs.doubleTapAction())),
                 view -> {
                     hideKeyboard(view);
                     openSheet(doubleTapSheet((LinearLayout) view));
@@ -1168,7 +1310,8 @@ public final class ModSettingsActivity extends Activity {
     /** Navigation and search must never start a repost scan or a removal. */
     private void accountActions(Page page) {
         page.content.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(12)));
-        LinearLayout remove = row(page.card());
+        LinearLayout remove = row(page.options());
+        optionIcon(remove, S.REPOST_PURGE, false);
         remove.setTag(S.REPOST_PURGE);
         LinearLayout labels = texts(remove, I18n.get(S.REPOST_PURGE), I18n.get(S.REPOST_PURGE_HINT));
         ((TextView) labels.getChildAt(0)).setTextColor(palette.accent);
@@ -1184,9 +1327,9 @@ public final class ModSettingsActivity extends Activity {
     }
 
     private View categoryPage(Category category) {
-        Page page = new Page(I18n.get(category.title), true);
+        Page page = new Page(I18n.get(category.title));
         if (category == Category.REGION) {
-            buildRegion(page, page.card());
+            buildRegion(page, page.options());
             return page.root;
         }
         if (category == Category.STREAKS) {
@@ -1203,8 +1346,12 @@ public final class ModSettingsActivity extends Activity {
             if (setting.category != category) continue;
             if (card == null || setting.group != group) {
                 group = setting.group;
-                if (group != null) page.section(I18n.get(group));
-                card = page.card();
+                if (category == Category.FEED && group == S.GROUP_FILTERS) {
+                    page.section(I18n.get(S.FOR_YOU));
+                } else if (group != null) {
+                    page.section(I18n.get(group == S.GROUP_REMOVE ? S.FEED_HIDE : group));
+                }
+                card = page.options();
             }
             if (Prefs.AUTO_SCROLL.equals(setting.key)) {
                 TextView action = doubleTapRow(card);
@@ -1226,65 +1373,126 @@ public final class ModSettingsActivity extends Activity {
             View dim = toggle(card, S.BURN_IN_DIM, S.BURN_IN_DIM_DESC, Prefs.BURN_IN_DIM);
             subOption(dim);
             syncs.add(() -> dim.setVisibility(Prefs.on(Prefs.BURN_IN) ? View.VISIBLE : View.GONE));
-            navigation(card, I18n.get(S.HIDE_PARTS), null, view -> push(hidePage(), true));
-            TextView rate = navigation(card, I18n.get(S.REFRESH_RATE), refreshLabel(), view -> openSheet(refreshSheet()));
+            navigation(card, S.HIDE_PARTS, null, view -> push(hidePage(), true));
+            TextView rate = navigation(card, S.REFRESH_RATE, refreshLabel(), view -> openSheet(refreshSheet()));
             syncs.add(() -> rate.setText(refreshLabel()));
         } else if (Prefs.ACCENT.equals(key)) {
-            TextView value = navigation(card, I18n.get(S.ACCENT_PICK), null, view -> push(colorPage(), true));
+            TextView value = navigation(card, S.ACCENT_PICK, null, view -> push(colorPage(), true));
             View row = (View) value.getParent();
             syncs.add(() -> {
                 value.setCompoundDrawablesRelative(swatch((int) Prefs.number(Prefs.ACCENT_COLOR), dp(22)), null, null, null);
                 row.setVisibility(Prefs.on(Prefs.ACCENT) ? View.VISIBLE : View.GONE);
             });
         } else if (Prefs.HD_UPLOAD.equals(key)) {
-            TextView value = navigation(card, I18n.get(S.HD_BITRATE), bitrateLabel(), view -> openSheet(bitrateSheet()));
+            TextView value = navigation(card, S.HD_BITRATE, bitrateLabel(), view -> openSheet(bitrateSheet()));
             View row = (View) value.getParent();
             syncs.add(() -> {
                 value.setText(bitrateLabel());
                 row.setVisibility(Prefs.on(Prefs.HD_UPLOAD) ? View.VISIBLE : View.GONE);
             });
         } else if (Prefs.QUALITY_PICKER.equals(key)) {
-            TextView value = navigation(card, I18n.get(S.DL_PLACE), placeLabel(), view -> push(savePage(), true));
+            TextView value = navigation(card, S.DL_PLACE, placeLabel(), view -> push(savePage(), true));
             syncs.add(() -> value.setText(placeLabel()));
         } else if (Prefs.EXACT_TIME.equals(key)) {
             View seconds = toggle(card, S.EXACT_TIME_SECONDS, null, Prefs.EXACT_TIME_SECONDS);
             subOption(seconds);
             syncs.add(() -> seconds.setVisibility(Prefs.on(Prefs.EXACT_TIME) ? View.VISIBLE : View.GONE));
         } else if (Prefs.PREFER_H264.equals(key)) {
-            TextView wifi = navigation(card, I18n.get(S.QUALITY_WIFI), qualityLabel(Prefs.QUALITY_WIFI),
+            TextView wifi = navigation(card, S.QUALITY_WIFI, qualityLabel(Prefs.QUALITY_WIFI),
                     view -> openSheet(qualitySheet(Prefs.QUALITY_WIFI)));
-            TextView mobile = navigation(card, I18n.get(S.QUALITY_MOBILE), qualityLabel(Prefs.QUALITY_MOBILE),
+            TextView mobile = navigation(card, S.QUALITY_MOBILE, qualityLabel(Prefs.QUALITY_MOBILE),
                     view -> openSheet(qualitySheet(Prefs.QUALITY_MOBILE)));
             syncs.add(() -> {
                 wifi.setText(qualityLabel(Prefs.QUALITY_WIFI));
                 mobile.setText(qualityLabel(Prefs.QUALITY_MOBILE));
             });
         } else if (Prefs.AMOLED.equals(key)) {
-            TextView value = navigation(card, I18n.get(S.FONT), fontLabel(), view -> openSheet(fontSheet()));
+            TextView value = navigation(card, S.FONT, fontLabel(), view -> openSheet(fontSheet()));
             syncs.add(() -> value.setText(fontLabel()));
         } else if (Prefs.REMEMBER_SPEED.equals(key)) {
-            TextView value = navigation(card, I18n.get(S.SPEEDS), speedsLabel(), view -> push(speedsPage(), true));
-            syncs.add(() -> value.setText(speedsLabel()));
-        } else if (Prefs.AUTO_TRANSLATE.equals(key)) {
-            TextView value = navigation(card, I18n.get(S.TRANSLATE_EXCLUDE), Prefs.text(Prefs.TRANSLATE_EXCLUDE),
-                    view -> push(excludePage(), true));
-            View row = (View) value.getParent();
+            TextView value = navigation(card, S.SPEEDS, null, view -> {
+                hideKeyboard(view);
+                openSheet(new SpeedSheet(this, palette, locale, this::closeSheet));
+            });
+            String[] last = {null};
             syncs.add(() -> {
-                value.setText(Prefs.text(Prefs.TRANSLATE_EXCLUDE));
-                row.setVisibility(Prefs.on(Prefs.AUTO_TRANSLATE) ? View.VISIBLE : View.GONE);
+                String raw = Prefs.text(Prefs.SPEEDS);
+                if (raw.equals(last[0])) return;
+                last[0] = raw;
+                value.setText(speedsLabel(raw));
+            });
+        } else if (Prefs.EXTRA_GESTURES.equals(key)) {
+            TextView speed = navigation(card, S.HOLD_SPEED, null, view -> {
+                if (pages.peek() == null || !Prefs.on(Prefs.EXTRA_GESTURES)) return;
+                LinearLayout content = new LinearLayout(this);
+                content.setOrientation(LinearLayout.VERTICAL);
+                sheetHeader(content, I18n.get(S.HOLD_SPEED), null);
+                content.addView(capped(choiceSheet(Prefs.HOLD_SPEED, HoldSpeed.CHOICES, this::holdSpeedLabel,
+                        S.HOLD_SPEED_DESC, this::closeSheet)));
+                openSheet(content);
+            });
+            View row = (View) speed.getParent();
+            syncs.add(() -> {
+                boolean show = Prefs.on(Prefs.EXTRA_GESTURES);
+                row.setVisibility(show ? View.VISIBLE : View.GONE);
+                if (show) speed.setText(holdSpeedLabel((int) Prefs.number(Prefs.HOLD_SPEED)));
+            });
+        } else if (Prefs.FILTER_LANGUAGE.equals(key)) {
+            TextView value = navigation(card, S.FEED_LANGUAGES, null, view -> {
+                if (Prefs.on(Prefs.FILTER_LANGUAGE)) push(feedLanguagesPage(), true);
+            });
+            View row = (View) value.getParent();
+            String[] last = {null};
+            syncs.add(() -> {
+                boolean enabled = Prefs.on(Prefs.FILTER_LANGUAGE);
+                row.setVisibility(enabled ? View.VISIBLE : View.GONE);
+                if (!enabled) return;
+                String raw = Prefs.text(Prefs.FEED_LANGUAGES);
+                if (raw.equals(last[0])) return;
+                last[0] = raw;
+                value.setText(feedLanguageSummary(raw));
+            });
+        } else if (Prefs.AUTO_TRANSLATE.equals(key)) {
+            TextView value = navigation(card, S.TRANSLATE_EXCLUDE, null,
+                    view -> push(languagesPage(), true));
+            View row = (View) value.getParent();
+            String[] last = {null};
+            syncs.add(() -> {
+                boolean enabled = Prefs.on(Prefs.AUTO_TRANSLATE);
+                row.setVisibility(enabled ? View.VISIBLE : View.GONE);
+                if (!enabled) return;
+                String raw = Prefs.text(Prefs.TRANSLATE_EXCLUDE);
+                if (raw.equals(last[0])) return;
+                last[0] = raw;
+                String names = CommentTranslatePolicy.languageNames(raw, I18n.labelLocale());
+                value.setText(names.isEmpty() ? raw : names);
             });
         } else if (Prefs.CUSTOM_FILTER.equals(key)) {
-            View setup = (View) navigation(card, I18n.get(S.FILTER_SETUP), null, view -> push(filterPage(), true)).getParent();
+            View setup = (View) navigation(card, S.FILTER_SETUP, null, view -> push(filterPage(), true)).getParent();
             syncs.add(() -> setup.setVisibility(Prefs.on(Prefs.CUSTOM_FILTER) ? View.VISIBLE : View.GONE));
         } else if (Prefs.OLD_VIDEOS.equals(key)) {
-            TextView value = navigation(card, I18n.get(S.OLD_AGE), ageLabel(),
+            TextView value = navigation(card, S.OLD_AGE, null,
                     view -> push(agePage(), true));
             View row = (View) value.getParent();
             syncs.add(() -> {
-                value.setText(ageLabel());
-                row.setVisibility(Prefs.on(Prefs.OLD_VIDEOS) ? View.VISIBLE : View.GONE);
+                boolean enabled = Prefs.on(Prefs.OLD_VIDEOS);
+                if (enabled) value.setText(ageLabel());
+                row.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            });
+        } else if (Prefs.AB_LAB.equals(key)) {
+            TextView value = navigation(card, S.AB_LAB_OPEN, abLabBadge(),
+                    view -> push(abLabPage(), true));
+            View row = (View) value.getParent();
+            syncs.add(() -> {
+                value.setText(abLabBadge());
+                row.setVisibility(Prefs.on(Prefs.AB_LAB) ? View.VISIBLE : View.GONE);
             });
         }
+    }
+
+    private String abLabBadge() {
+        int custom = AbLab.overrideCount();
+        return custom > 0 ? String.valueOf(custom) : "";
     }
 
     /** A slider for the opacity of buttons and captions over videos. */
@@ -1292,6 +1500,7 @@ public final class ModSettingsActivity extends Activity {
         page.section(I18n.get(S.OVERLAY_OPACITY));
         LinearLayout card = page.card();
         LinearLayout row = row(card);
+        row.setTag(S.OVERLAY_OPACITY);
         row.setBackground(null);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setGravity(Gravity.START);
@@ -1307,10 +1516,11 @@ public final class ModSettingsActivity extends Activity {
         slider.setProgress(percent - 10);
         slider.setProgressTintList(ColorStateList.valueOf(palette.trackOn));
         slider.setThumbTintList(ColorStateList.valueOf(palette.trackOn));
-        value.setText(percent + "%");
+        java.text.NumberFormat percentFormat = java.text.NumberFormat.getPercentInstance(locale);
+        value.setText(percentFormat.format(percent / 100d));
         slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(android.widget.SeekBar bar, int progress, boolean user) {
-                value.setText((progress + 10) + "%");
+                value.setText(percentFormat.format((progress + 10) / 100d));
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar bar) { }
             @Override public void onStopTrackingTouch(android.widget.SeekBar bar) {
@@ -1333,27 +1543,22 @@ public final class ModSettingsActivity extends Activity {
         return circle;
     }
 
-    /** A switch drawn in the given accent, to preview it before leaving the picker. */
-    private Toggle sampleToggle(int rgb) {
-        Palette sample = Palette.settings(palette.dark, palette.dark && Prefs.on(Prefs.AMOLED), 0xFF000000 | rgb);
-        Toggle toggle = new Toggle(this, sample);
-        toggle.setChecked(true, false);
-        toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        return toggle;
-    }
-
     /** A saturation/brightness square, a hue strip and a hex field; every change is saved at once. */
     private View colorPage() {
-        Page page = new Page(I18n.get(S.ACCENT_PICK), true);
+        Page page = new Page(I18n.get(S.ACCENT_PICK));
         int current = (int) Prefs.number(Prefs.ACCENT_COLOR) & 0xFFFFFF;
 
         LinearLayout sampleCard = page.card();
         LinearLayout sampleRow = row(sampleCard);
         sampleRow.setBackground(null);
         texts(sampleRow, I18n.get(S.ACCENT_SAMPLE), null);
-        FrameLayout sampleSlot = new FrameLayout(this);
-        sampleRow.addView(sampleSlot, new LinearLayout.LayoutParams(-2, -2));
-        sampleSlot.addView(sampleToggle(current));
+        // Show the actual accent on highlighted text. Switches always stay TikTok teal.
+        TextView sample = new TextView(this);
+        sample.setTypeface(Fonts.semibold(this));
+        sample.setTextSize(17);
+        sample.setText(I18n.get(S.ACCENT_SHORT));
+        sample.setTextColor(0xFF000000 | current);
+        sampleRow.addView(sample, new LinearLayout.LayoutParams(-2, -2));
 
         page.content.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(12)));
         LinearLayout panelCard = page.card();
@@ -1368,7 +1573,8 @@ public final class ModSettingsActivity extends Activity {
         LinearLayout row = row(hexCard);
         row.setBackground(null);
         ImageView preview = new ImageView(this);
-        preview.setImageDrawable(swatch(current, dp(26)));
+        GradientDrawable chip = swatch(current, dp(26));
+        preview.setImageDrawable(chip);
         LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(dp(26), dp(26));
         previewParams.setMarginEnd(dp(12));
         row.addView(preview, previewParams);
@@ -1376,6 +1582,7 @@ public final class ModSettingsActivity extends Activity {
         hex.setBackground(null);
         hex.setPadding(0, 0, 0, 0);
         hex.setText(String.format(Locale.ROOT, "#%06X", current));
+        hex.setHint(I18n.get(S.ACCENT_HEX));
         hex.setTextColor(palette.textPrimary);
         hex.setTextSize(17);
         hex.setTypeface(Fonts.semibold(this));
@@ -1386,9 +1593,8 @@ public final class ModSettingsActivity extends Activity {
         row.addView(hex, new LinearLayout.LayoutParams(0, -2, 1));
         boolean[] typing = {false};
         java.util.function.IntConsumer show = rgb -> {
-            preview.setImageDrawable(swatch(rgb, dp(26)));
-            sampleSlot.removeAllViews();
-            sampleSlot.addView(sampleToggle(rgb));
+            chip.setColor(0xFF000000 | rgb);
+            sample.setTextColor(0xFF000000 | rgb);
         };
         panel.setListener((rgb, done) -> {
             show.accept(rgb);
@@ -1544,6 +1750,10 @@ public final class ModSettingsActivity extends Activity {
         return choiceSheet(key, choices, mode -> I18n.get(QUALITY_NAMES[mode]), S.QUALITY_FOOTER, null);
     }
 
+    private String holdSpeedLabel(int value) {
+        return value == 0 ? SpeedInput.label(2f, locale) + " · TikTok" : SpeedInput.label(value / 100f, locale);
+    }
+
     private String bitrateLabel() {
         long mbps = Prefs.number(Prefs.HD_BITRATE);
         return mbps <= 0 ? I18n.get(S.FONT_TIKTOK) : String.format(locale, I18n.get(S.HD_MBPS), mbps);
@@ -1568,8 +1778,20 @@ public final class ModSettingsActivity extends Activity {
         };
         for (int value : choices) {
             LinearLayout row = row(content);
-            texts(row, label.apply(value), null);
+            String caption = label.apply(value);
+            LinearLayout labels = texts(row, caption, null);
+            labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            row.setContentDescription(caption);
+            row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View v, android.view.accessibility.AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(v, info);
+                    info.setClassName("android.widget.RadioButton");
+                    info.setCheckable(true);
+                    info.setChecked(Prefs.number(key) == value);
+                }
+            });
             ImageView mark = new ImageView(this);
+            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             row.addView(mark, new LinearLayout.LayoutParams(dp(22), dp(22)));
             marks.add(mark);
             row.setOnClickListener(Safe.click("settings", view -> {
@@ -1618,6 +1840,7 @@ public final class ModSettingsActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == OPEN_BACKUP && (result != RESULT_OK || data == null || data.getData() == null)) fileImportPage = null;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         if (request == SAVE_BACKUP || request == OPEN_BACKUP) {
             backupFile(request, data.getData());
@@ -1627,9 +1850,18 @@ public final class ModSettingsActivity extends Activity {
             Uri target = data.getData();
             new Thread(Safe.run("settings", () -> {
                 boolean done = writeText(target, BugReport.build(this));
-                runOnUiThread(() -> android.widget.Toast.makeText(this, I18n.get(done ? S.REPORT_SAVED : S.DL_FAILED),
+                runOnUiThread(() -> android.widget.Toast.makeText(this, I18n.get(done ? S.REPORT_SAVED : S.FILE_SAVE_FAILED),
                         android.widget.Toast.LENGTH_SHORT).show());
             }), "tpx-report").start();
+            return;
+        }
+        if (request == SAVE_FLAGS) {
+            Uri target = data.getData();
+            new Thread(Safe.run("settings", () -> {
+                boolean done = writeText(target, AbLab.exportAllJson());
+                runOnUiThread(() -> android.widget.Toast.makeText(this, I18n.get(done ? S.AB_LAB_EXPORTED : S.FILE_SAVE_FAILED),
+                        android.widget.Toast.LENGTH_SHORT).show());
+            }), "tpx-flags-export").start();
             return;
         }
         if (request != PICK_FONT) return;
@@ -1665,6 +1897,7 @@ public final class ModSettingsActivity extends Activity {
     private void openSheet(View content) {
         boolean replacing = sheet != null;
         if (replacing) {
+            stopSheetWork();
             root.removeView(sheet);
             sheet = null;
         }
@@ -1712,8 +1945,10 @@ public final class ModSettingsActivity extends Activity {
     }
 
     private void closeSheet() {
+        stopSheetWork();
         FrameLayout layer = sheet;
         if (layer == null) return;
+        if (layer.findFocus() instanceof EditText) hideKeyboard(layer);
         sheet = null;
         fontChanged = null;
         if (Build.VERSION.SDK_INT >= 33 && sheetBack != null) {
@@ -1738,28 +1973,6 @@ public final class ModSettingsActivity extends Activity {
     }
 
     /** Save to a .json file or copy as text. */
-    /** A setting's full description, opened from its "i". */
-    private View infoSheet(String title, String description) {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(4), dp(20), dp(20));
-        TextView heading = new TextView(this);
-        heading.setText(title);
-        heading.setTextColor(palette.textPrimary);
-        heading.setTextSize(18);
-        heading.setTypeface(Fonts.semibold(this));
-        content.addView(heading);
-        TextView body = new TextView(this);
-        body.setText(description);
-        body.setTextColor(palette.textSecondary);
-        body.setTextSize(15);
-        body.setLineSpacing(0, 1.12f);
-        body.setTypeface(Fonts.regular(this));
-        body.setPadding(0, dp(8), 0, 0);
-        content.addView(body);
-        return content;
-    }
-
     private View exportSheet() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -1787,36 +2000,191 @@ public final class ModSettingsActivity extends Activity {
     private void copySettings() {
         String json = Prefs.export();
         android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
-        if (clipboard != null) clipboard.setPrimaryClip(android.content.ClipData.newPlainText("TiktokPatchXposed", json));
-        android.widget.Toast.makeText(this, I18n.get(S.BACKUP_COPIED), android.widget.Toast.LENGTH_SHORT).show();
+        boolean copied = false;
+        try {
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("TiktokPatchXposed", json));
+                copied = true;
+            }
+        } catch (RuntimeException unavailable) { /* Offer the file alternative below. */ }
+        android.widget.Toast.makeText(this, I18n.get(copied ? S.BACKUP_COPIED : S.COPY_FAILED),
+                android.widget.Toast.LENGTH_SHORT).show();
     }
 
+    private boolean importing;
+    private SettingsBackup lastImport;
+    private View fileImportPage;
+
     private void openBackup() {
+        if (importing) return;
         Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
         open.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain", "application/octet-stream"});
         try {
+            fileImportPage = pages.peek();
             startActivityForResult(open, OPEN_BACKUP);
         } catch (RuntimeException unavailable) {
-            android.widget.Toast.makeText(this, I18n.get(S.BACKUP_INVALID), android.widget.Toast.LENGTH_SHORT).show();
+            fileImportPage = null;
+            toast(S.FILE_OPEN_FAILED);
         }
     }
 
-    /** Writes or reads a backup file off the main thread, then reports on it. */
+    private void toast(S message) {
+        android.widget.Toast.makeText(this, I18n.get(message), android.widget.Toast.LENGTH_SHORT).show();
+    }
+
     private void backupFile(int request, Uri uri) {
-        new Thread(Safe.run("settings", () -> {
-            boolean done;
-            if (request == SAVE_BACKUP) {
-                done = writeText(uri, Prefs.export());
-            } else {
-                String text = readText(uri);
-                done = text != null && Prefs.importJson(text);
-            }
+        if (request == OPEN_BACKUP) {
+            View origin = fileImportPage;
+            fileImportPage = null;
+            if (origin != null && origin == pages.peek()) reviewBackup(origin, () -> readText(uri));
+            return;
+        }
+        new Thread(Safe.run("save settings", () -> {
+            boolean done = writeText(uri, Prefs.export());
             runOnUiThread(() -> {
-                S message = request == SAVE_BACKUP ? (done ? S.BACKUP_SAVED : S.DL_FAILED) : (done ? S.BACKUP_DONE : S.BACKUP_INVALID);
-                android.widget.Toast.makeText(this, I18n.get(message), android.widget.Toast.LENGTH_SHORT).show();
-                if (done && request == OPEN_BACKUP) pop();
+                if (!isDestroyed() && !isFinishing()) toast(done ? S.BACKUP_SAVED : S.FILE_SAVE_FAILED);
             });
         }), "tpx-backup").start();
+    }
+
+    private void reviewBackup(View origin, java.util.function.Supplier<String> read) {
+        reviewChanges(origin, () -> Prefs.reviewBackup(read.get()), false);
+    }
+
+    private void reviewChanges(View origin, java.util.function.Supplier<SettingsBackup> review, boolean undo) {
+        if (importing || origin != pages.peek()) return;
+        hideKeyboard(origin);
+        importing = true;
+        new Thread(Safe.run("review settings", () -> {
+            SettingsBackup checked = null;
+            try {
+                checked = review.get();
+            } finally {
+                SettingsBackup result = checked;
+                runOnUiThread(Safe.run("show settings changes", () -> {
+                    importing = false;
+                    if (isDestroyed() || isFinishing() || origin != pages.peek() || sheet != null) return;
+                    if (result == null) toast(S.BACKUP_INVALID);
+                    else if (result.changes.isEmpty()) {
+                        if (undo) {
+                            lastImport = null;
+                            onPrefsChanged();
+                        }
+                        toast(undo ? S.BACKUP_NOTHING_TO_UNDO : S.BACKUP_SAME);
+                    } else openSheet(backupChanges(origin, result, undo));
+                }));
+            }
+        }), "tpx-review").start();
+    }
+
+    private void applyBackup(View origin, SettingsBackup backup, boolean undo) {
+        if (importing || origin != pages.peek() || sheet == null) return;
+        importing = true;
+        closeSheet();
+        new Thread(Safe.run("import settings", () -> {
+            boolean saved = false;
+            try {
+                saved = Prefs.applyBackup(backup);
+            } finally {
+                boolean done = saved;
+                runOnUiThread(Safe.run("settings imported", () -> {
+                    importing = false;
+                    if (isDestroyed() || isFinishing()) return;
+                    if (!done) {
+                        toast(S.BACKUP_FAILED);
+                        return;
+                    }
+                    lastImport = undo ? null : backup;
+                    onPrefsChanged();
+                    toast(undo ? S.BACKUP_UNDONE : S.BACKUP_DONE);
+                    if (!undo && origin == pages.peek()) pop();
+                }));
+            }
+        }), "tpx-import").start();
+    }
+
+    /** Present names, never a backup's raw content, sticker URLs or chat identifiers. */
+    private View backupChanges(View origin, SettingsBackup backup, boolean undo) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout changes = new LinearLayout(this);
+        changes.setOrientation(LinearLayout.VERTICAL);
+        if (undo) sheetHeader(changes, I18n.get(S.BACKUP_UNDO), I18n.get(S.BACKUP_UNDO_HINT));
+        java.util.Set<String> enabled = new java.util.LinkedHashSet<>();
+        java.util.Set<String> disabled = new java.util.LinkedHashSet<>();
+        java.util.Set<String> other = new java.util.LinkedHashSet<>();
+        for (Map.Entry<String, Object> change : backup.changes.entrySet()) {
+            String title = I18n.get(backupTitle(change.getKey()));
+            Object value = change.getValue();
+            if (Boolean.TRUE.equals(value)) enabled.add(title);
+            else if (Boolean.FALSE.equals(value)) disabled.add(title);
+            else if (SettingsBackup.OVERRIDES.equals(change.getKey()) && value instanceof org.json.JSONObject
+                    && ((org.json.JSONObject) value).length() == 0) {
+                other.add(I18n.get(S.AB_LAB_TITLE) + " · " + I18n.get(S.AB_LAB_RESET_ALL));
+            } else if (Prefs.DOUBLE_TAP_ACTION.equals(change.getKey())) {
+                other.add(title + " · " + I18n.get(doubleTapLabel((String) value)));
+            } else other.add(title);
+        }
+        if (!enabled.isEmpty()) sheetHeader(changes, I18n.get(S.BACKUP_ENABLE), TextUtils.join("\n", enabled));
+        if (Boolean.TRUE.equals(backup.changes.get(Prefs.AUTO_STREAK))) {
+            sheetHeader(changes, I18n.get(S.AUTO_STREAK), I18n.get(S.AUTO_STREAK_DESC));
+        }
+        if (!disabled.isEmpty()) sheetHeader(changes, I18n.get(S.BACKUP_DISABLE), TextUtils.join("\n", disabled));
+        if (!other.isEmpty()) sheetHeader(changes, I18n.get(S.BACKUP_OTHER), TextUtils.join("\n", other));
+        content.addView(capped(changes));
+        LinearLayout apply = row(content);
+        texts(apply, I18n.get(S.BACKUP_APPLY), null);
+        apply.setOnClickListener(Safe.click("import settings", view -> applyBackup(origin, backup, undo)));
+        LinearLayout cancel = row(content);
+        texts(cancel, getString(android.R.string.cancel), null);
+        cancel.setOnClickListener(Safe.click("cancel import", view -> closeSheet()));
+        return content;
+    }
+
+    private static S backupTitle(String key) {
+        for (Setting setting : SETTINGS) if (key.equals(setting.key)) return setting.title;
+        switch (key) {
+            case Prefs.DOUBLE_TAP_ACTION: return S.DOUBLE_TAP_ACTION;
+            case Prefs.AUTO_SCROLL_PROFILES: return S.AUTO_SCROLL_MENU;
+            case Prefs.SETTINGS_SIMPLE: return S.TAB_MAIN;
+            case Prefs.EXACT_TIME_SECONDS: return S.EXACT_TIME_SECONDS;
+            case Prefs.HIDE_BUTTONS: return S.HIDE_BUTTONS;
+            case Prefs.HIDE_CAPTION: return S.HIDE_CAPTION;
+            case Prefs.HIDE_MUSIC: return S.HIDE_MUSIC;
+            case Prefs.HIDE_TAKO: return S.HIDE_TAKO;
+            case Prefs.BURN_IN_DIM: return S.BURN_IN_DIM;
+            case Prefs.FONT: return S.FONT;
+            case Prefs.STREAK_ONLY_SELECTED: return S.STREAK_MODE_SELECTED;
+            case Prefs.UPDATE_CHECK: return S.UPDATE_CHECK;
+            case Prefs.REGION: return S.REGION;
+            case Prefs.FEED_REGION: return S.FEED_REGION;
+            case Prefs.FILTER_WORDS: return S.FILTER_WORDS;
+            case Prefs.FILTER_AUTHORS: return S.FILTER_AUTHORS;
+            case Prefs.FILTER_COUNTRIES: return S.FILTER_COUNTRIES;
+            case Prefs.FEED_LANGUAGES: return S.FEED_LANGUAGES;
+            case Prefs.SPEEDS: return S.SPEEDS;
+            case Prefs.HOLD_SPEED: return S.HOLD_SPEED;
+            case Prefs.TRANSLATE_EXCLUDE: return S.TRANSLATE_EXCLUDE;
+            case Prefs.STREAK_STICKER: case Prefs.STREAK_STICKER_TITLE: case Prefs.STREAK_STICKER_URL:
+                return S.STREAK_STICKER;
+            case Prefs.STREAK_EXCLUDED: return S.STREAK_RECIPIENTS;
+            case Prefs.DOWNLOAD_NAME: return S.DL_NAME;
+            case Prefs.DOWNLOAD_FOLDER: return S.DL_FOLDER;
+            case Prefs.FILTER_MIN_LIKES: return S.FILTER_MIN_LIKES;
+            case Prefs.FILTER_MIN_VIEWS: return S.FILTER_MIN_VIEWS;
+            case Prefs.ACCENT_COLOR: return S.ACCENT_PICK;
+            case Prefs.OVERLAY_OPACITY: return S.OVERLAY_OPACITY;
+            case Prefs.REFRESH_RATE: return S.REFRESH_RATE;
+            case Prefs.HD_BITRATE: return S.HD_BITRATE;
+            case Prefs.STREAK_TIME: return S.STREAK_TIME;
+            case Prefs.QUALITY_WIFI: return S.QUALITY_WIFI;
+            case Prefs.QUALITY_MOBILE: return S.QUALITY_MOBILE;
+            case Prefs.DOWNLOAD_PLACE: return S.DL_PLACE;
+            case Prefs.OLD_VIDEO_HOURS: case Prefs.OLD_VIDEO_DAYS: return S.OLD_AGE;
+            case Prefs.AB_PINS: return S.AB_PINNED;
+            case SettingsBackup.OVERRIDES: return S.AB_LAB_TITLE;
+            default: return S.MORE;
+        }
     }
 
     private boolean writeText(Uri uri, String text) {
@@ -1837,7 +2205,7 @@ public final class ModSettingsActivity extends Activity {
             byte[] buffer = new byte[8192];
             for (int read; (read = in.read(buffer)) > 0; ) {
                 bytes.write(buffer, 0, read);
-                if (bytes.size() > 1 << 20) return null;
+                if (bytes.size() > SettingsBackup.LIMIT) return null;
             }
             return bytes.toString("UTF-8");
         } catch (java.io.IOException | RuntimeException error) {
@@ -1845,9 +2213,26 @@ public final class ModSettingsActivity extends Activity {
         }
     }
 
-    /** Paste a backup made with "Export settings". */
+    /** Clipboard access only follows an explicit tap. A file and pasted text share the same review. */
     private View importPage() {
-        Page page = new Page(I18n.get(S.BACKUP_IMPORT), true);
+        Page page = new Page(I18n.get(S.BACKUP_IMPORT));
+        LinearLayout actions = page.card();
+        navigation(actions, S.BACKUP_OPEN_FILE, null, view -> openBackup());
+        navigation(actions, S.BACKUP_PASTE, null, view -> {
+            CharSequence pasted = null;
+            try {
+                android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+                android.content.ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+                if (clip != null && clip.getItemCount() > 0) pasted = clip.getItemAt(0).getText();
+            } catch (RuntimeException unavailable) { /* Manual paste and file import remain available. */ }
+            if (pasted == null || pasted.length() > SettingsBackup.LIMIT) {
+                toast(S.BACKUP_INVALID);
+                return;
+            }
+            String text = pasted.toString();
+            reviewBackup(page.root, () -> text);
+        });
+        page.content.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(12)));
         LinearLayout card = page.card();
         EditText field = new EditText(this);
         field.setBackground(null);
@@ -1856,43 +2241,31 @@ public final class ModSettingsActivity extends Activity {
         field.setTextColor(palette.textPrimary);
         field.setTextSize(14);
         field.setGravity(Gravity.TOP | Gravity.START);
-        field.setMinLines(4);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setMinLines(3);
+        field.setMaxLines(6);
         field.setPadding(dp(16), dp(12), dp(16), dp(12));
         card.addView(field, new LinearLayout.LayoutParams(-1, -2));
-        android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
-        if (clipboard != null && clipboard.getPrimaryClip() != null && clipboard.getPrimaryClip().getItemCount() > 0) {
-            CharSequence pasted = clipboard.getPrimaryClip().getItemAt(0).getText();
-            if (pasted != null && pasted.toString().contains("TiktokPatchXposed")) field.setText(pasted);
-        }
-        page.content.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(12)));
-        LinearLayout actions = page.card();
-        navigation(actions, I18n.get(S.BACKUP_OPEN_FILE), null, view -> openBackup());
-        navigation(actions, I18n.get(S.BACKUP_APPLY), null, view -> {
-            boolean done = Prefs.importJson(field.getText().toString());
-            android.widget.Toast.makeText(this, I18n.get(done ? S.BACKUP_DONE : S.BACKUP_INVALID),
-                    android.widget.Toast.LENGTH_SHORT).show();
-            if (done) {
-                hideKeyboard(view);
-                pop();
+        navigation(card, S.BACKUP_REVIEW, null, view -> {
+            if (field.length() > SettingsBackup.LIMIT) {
+                toast(S.BACKUP_INVALID);
+                return;
             }
+            String text = field.getText().toString();
+            reviewBackup(page.root, () -> text);
         });
         return page.root;
     }
 
-    private String speedsLabel() {
-        String speeds = Prefs.text(Prefs.SPEEDS).trim();
-        if (speeds.isEmpty()) return I18n.get(S.SPEEDS_TIKTOK);
-        StringBuilder label = new StringBuilder();
-        for (Float speed : PlaybackSpeed.parseSpeeds(speeds)) {
-            if (label.length() > 0) label.append(", ");
-            label.append(speed % 1 == 0 ? String.valueOf(speed.intValue()) : String.valueOf(speed));
-        }
-        return label.toString();
+    private String speedsLabel(String stored) {
+        if (stored.trim().isEmpty()) return I18n.get(S.SPEEDS_TIKTOK);
+        return String.format(locale, I18n.get(S.SPEED_SELECTED), PlaybackSpeed.parseSpeeds(stored).size());
     }
 
     /** Parts of the layer over videos to hide. */
     private View hidePage() {
-        Page page = new Page(I18n.get(S.HIDE_PARTS), true);
+        Page page = new Page(I18n.get(S.HIDE_PARTS));
         LinearLayout card = page.card();
         String[] keys = {Prefs.HIDE_BUTTONS, Prefs.HIDE_MUSIC, Prefs.HIDE_CAPTION, Prefs.HIDE_TAKO};
         S[] titles = {S.HIDE_BUTTONS, S.HIDE_MUSIC, S.HIDE_CAPTION, S.HIDE_TAKO};
@@ -1900,6 +2273,769 @@ public final class ModSettingsActivity extends Activity {
         for (int index = 0; index < keys.length; index++) toggle(card, titles[index], descriptions[index], keys[index]);
         page.footer(I18n.get(S.HIDE_PARTS_FOOTER));
         return page.root;
+    }
+
+    // ---- A/B flag lab ----------------------------------------------------------------------
+
+    private static final String FLAGS_FILE = "TiktokPatchXposed-flags.json";
+
+    /**
+     * Developer settings (A/B): searches TikTok's ConfigItem catalogue plus live read server
+     * values, with type filters, 3-way boolean sheet, interactive JSON form editor and 3-crash
+     * holdback recovery.
+     */
+    private View abLabPage() {
+        return new AbBrowser().page.root;
+    }
+
+    /** Keep the filter ids in sync with AbFlagSearch. Common choices come first on a narrow phone. */
+    private static final S[] AB_FILTERS = { S.AB_LAB_FILTER_FEATURED, S.AB_LAB_FILTER_ALL, S.AB_LAB_FILTER_CUSTOM,
+            S.AB_LAB_FILTER_MOD, S.AB_LAB_FILTER_READ, S.AB_LAB_FILTER_BOOL, S.AB_LAB_FILTER_NUM,
+            S.AB_LAB_FILTER_STR, S.AB_LAB_FILTER_JSON };
+    private static final int[] AB_ORDER = {0, 2, 1, 3, 4, 5, 6, 7, 8};
+
+    /** The search bar and tabs stay put. ListView recycles only the rows visible under them. */
+    private final class AbBrowser {
+        final Page page = new Page(I18n.get(S.AB_LAB_TITLE));
+        final android.widget.ListView list = new android.widget.ListView(ModSettingsActivity.this);
+        final AbCatalogUi rows = new AbCatalogUi(ModSettingsActivity.this, palette, this::edit,
+                ModSettingsActivity.this::copyAbKey, this::quick);
+        final LinearLayout notice = new LinearLayout(ModSettingsActivity.this);
+        final TextView summary = abText(I18n.get(S.AB_LAB_LOADING), 13, false);
+        final TextView empty = abText("", 15, false);
+        final TextView limited = abText("", 13, false);
+        final android.widget.CheckedTextView values = new android.widget.CheckedTextView(ModSettingsActivity.this, null, 0);
+        final TextView[] tabs = new TextView[AB_FILTERS.length];
+        final EditText search;
+        final Map<String, String> module = AbOverrides.forced();
+        final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor(
+                task -> new Thread(task, "tpx-ab-search"));
+        final Runnable lookup = this::lookup;
+        java.util.concurrent.Future<?> pending;
+        int filter, generation, limit = AbFlagSearch.CAP;
+        boolean ready, toTop = true;
+        String overviewText = "";
+
+        AbBrowser() {
+            LinearLayout header = new LinearLayout(ModSettingsActivity.this);
+            header.setOrientation(LinearLayout.VERTICAL);
+            page.content.addView(header, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout line = new LinearLayout(ModSettingsActivity.this);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setPaddingRelative(dp(12), 0, dp(4), 0);
+            header.addView(line, new LinearLayout.LayoutParams(-1, -2));
+            search = searchBox(line);
+            ((View) search.getParent()).setLayoutParams(new LinearLayout.LayoutParams(0, dp(48), 1));
+            search.setHint(I18n.get(S.AB_LAB_SEARCH));
+            search.setContentDescription(I18n.get(S.AB_LAB_SEARCH));
+            search.setOnEditorActionListener((v, action, event) -> {
+                if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+                hideKeyboard(v);
+                request(false, true);
+                return true;
+            });
+            line.addView(abIcon(Glyph.Kind.TUNE, S.AB_LAB_FILTERS, this::filters),
+                    new LinearLayout.LayoutParams(dp(48), dp(48)));
+            addActionsButton();
+            addTabs(header);
+
+            list.setDivider(null);
+            list.setSelector(new ColorDrawable(0));
+            list.setItemsCanFocus(true);
+            list.setVerticalScrollBarEnabled(false);
+            list.setPadding(dp(8), dp(8), dp(8), 0);
+            page.listBelow(header, list, 0);
+            LinearLayout intro = new LinearLayout(ModSettingsActivity.this);
+            intro.setOrientation(LinearLayout.VERTICAL);
+            notice.setOrientation(LinearLayout.VERTICAL);
+            intro.addView(notice, new LinearLayout.LayoutParams(-1, -2));
+            if (AbLab.heldBack()) showHoldback();
+            LinearLayout info = new LinearLayout(ModSettingsActivity.this);
+            info.setGravity(Gravity.CENTER_VERTICAL);
+            info.setPaddingRelative(dp(12), 0, dp(4), 0);
+            summary.setPadding(0, dp(9), 0, dp(9));
+            info.addView(summary, new LinearLayout.LayoutParams(0, -2, 1));
+            values.setText(I18n.get(S.AB_LAB_SEARCH_VALUES));
+            values.setTextSize(13);
+            values.setGravity(Gravity.CENTER);
+            values.setTypeface(Fonts.semibold(ModSettingsActivity.this));
+            values.setMinHeight(dp(48));
+            values.setPaddingRelative(dp(8), dp(6), dp(8), dp(6));
+            values.setCompoundDrawablePadding(dp(6));
+            values.setVisibility(View.GONE);
+            values.setOnClickListener(Safe.click("ab values", v -> {
+                values.toggle();
+                paintValues();
+                request(false, true);
+            }));
+            paintValues();
+            info.addView(values, new LinearLayout.LayoutParams(-2, -2));
+            intro.addView(info, new LinearLayout.LayoutParams(-1, -2));
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(20), dp(44), dp(20), dp(24));
+            empty.setVisibility(View.GONE);
+            intro.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            list.addHeaderView(intro, null, false);
+            limited.setPadding(dp(16), dp(10), dp(16), dp(12));
+            limited.setMinHeight(dp(52));
+            limited.setGravity(Gravity.CENTER);
+            limited.setTypeface(Fonts.semibold(ModSettingsActivity.this));
+            limited.setTextColor(palette.textPrimary);
+            limited.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null, null));
+            limited.setOnClickListener(Safe.click("ab more", v -> {
+                if (!ready || sheet != null || pages.peek() != page.root) return;
+                limit += AbFlagSearch.CAP;
+                request(false, false);
+            }));
+            limited.setVisibility(View.GONE);
+            list.addFooterView(limited, null, true);
+            list.setAdapter(rows);
+
+            search.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable s) {
+                    values.setVisibility(s.toString().trim().isEmpty() ? View.GONE : View.VISIBLE);
+                    paintTabs();
+                    request(true, true);
+                }
+            });
+            page.root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View view) { request(false, true); }
+                @Override public void onViewDetachedFromWindow(View view) {
+                    generation++;
+                    search.removeCallbacks(lookup);
+                    worker.shutdownNow();
+                }
+            });
+        }
+
+        private void addActionsButton() {
+            LinearLayout more = new LinearLayout(ModSettingsActivity.this);
+            more.setContentDescription(I18n.get(S.MORE));
+            more.setGravity(Gravity.CENTER);
+            more.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null, null));
+            for (int i = 0; i < 3; i++) {
+                View dot = new View(ModSettingsActivity.this);
+                dot.setBackground(rounded(palette.textPrimary, dp(2)));
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(4), dp(4));
+                if (i > 0) params.setMarginStart(dp(4));
+                more.addView(dot, params);
+            }
+            more.setOnClickListener(Safe.click("ab actions", v -> {
+                hideKeyboard(search);
+                LinearLayout actions = abSheet(I18n.get(S.MORE));
+                if (!overviewText.isEmpty()) {
+                    TextView stats = abText(overviewText, 14, false);
+                    stats.setPaddingRelative(dp(18), 0, dp(18), dp(12));
+                    actions.addView(stats);
+                }
+                navigation(actions, I18n.get(S.AB_LAB_EXPORT), null, button -> {
+                    closeSheet();
+                    exportAbFlags();
+                });
+                int count = AbLab.overrideCount();
+                if (count > 0) {
+                    navigation(actions, I18n.get(S.AB_LAB_RESET_ALL), String.valueOf(count),
+                            button -> openSheet(abResetSheet(this::refresh)));
+                }
+                openSheet(abScroll(actions));
+            }));
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(48), dp(48),
+                    Gravity.END | Gravity.CENTER_VERTICAL);
+            params.setMarginEnd(dp(4));
+            page.toolbar.addView(more, params);
+        }
+
+        private void addTabs(LinearLayout header) {
+            LinearLayout bar = new LinearLayout(ModSettingsActivity.this);
+            bar.setGravity(Gravity.CENTER_VERTICAL);
+            bar.setPaddingRelative(dp(8), 0, dp(8), 0);
+            header.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+            boolean narrow = getResources().getConfiguration().screenWidthDp < 350;
+            for (int id : new int[]{0, 2, 1}) {
+                TextView tab = abText(I18n.get(AB_FILTERS[id]), narrow ? 13 : 14, true);
+                tab.setMinHeight(dp(48));
+                tab.setGravity(Gravity.CENTER);
+                tab.setPaddingRelative(dp(2), dp(6), dp(2), dp(6));
+                tab.setOnClickListener(Safe.click("ab tab", v -> select(id)));
+                tabs[id] = tab;
+                bar.addView(tab, new LinearLayout.LayoutParams(0, -2, id == 2 ? 1.28f : id == 0 ? 1.05f : .76f));
+            }
+            // Advanced scopes are explicitly removable. All main tabs stay in the same position.
+            for (int id = 3; id < AB_FILTERS.length; id++) {
+                TextView active = abText(I18n.get(AB_FILTERS[id]), 14, true);
+                active.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                active.setMinHeight(dp(48));
+                active.setPaddingRelative(dp(18), 0, dp(18), 0);
+                active.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
+                        new Glyph(Glyph.Kind.CLOSE, palette.textSecondary, dp(18)), null);
+                active.setContentDescription(String.format(locale, I18n.get(S.AB_RESET_LABEL), active.getText()));
+                active.setOnClickListener(Safe.click("ab clear filter", v -> select(1)));
+                tabs[id] = active;
+                header.addView(active, new LinearLayout.LayoutParams(-1, -2));
+            }
+            paintTabs();
+        }
+
+        // A search started in Featured spans the entire catalogue.
+        private int scope() {
+            return filter == 0 && !search.getText().toString().trim().isEmpty() ? 1 : filter;
+        }
+
+        private void paintTabs() {
+            int active = scope();
+            for (int i = 0; i < tabs.length; i++) {
+                TextView tab = tabs[i];
+                boolean selected = i == active || i == 1 && active > 2;
+                if (i > 2) {
+                    tab.setVisibility(selected ? View.VISIBLE : View.GONE);
+                    tab.setSelected(selected);
+                    continue;
+                }
+                if (tab.isSelected() == selected && tab.getBackground() != null) continue;
+                tab.setSelected(selected);
+                tab.setTextColor(selected ? palette.textPrimary : palette.textSecondary);
+                android.graphics.drawable.LayerDrawable line = new android.graphics.drawable.LayerDrawable(
+                        new android.graphics.drawable.Drawable[]{rounded(selected ? palette.textPrimary : 0, dp(2))});
+                line.setLayerHeight(0, dp(2));
+                line.setLayerWidth(0, dp(36));
+                line.setLayerGravity(0, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                tab.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), line,
+                        new ColorDrawable(0xFFFFFFFF)));
+            }
+        }
+
+        private void paintValues() {
+            boolean on = values.isChecked();
+            values.setTextColor(on ? palette.textPrimary : palette.textSecondary);
+            GradientDrawable box = rounded(on ? palette.textPrimary : 0, dp(4));
+            box.setSize(dp(17), dp(17));
+            if (!on) box.setStroke(Math.max(1, dp(1.5f)), palette.textSecondary);
+            android.graphics.drawable.Drawable marker = box;
+            if (on) marker = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
+                    box, new Glyph(Glyph.Kind.CHECK, palette.background, dp(17))});
+            values.setCompoundDrawablesRelativeWithIntrinsicBounds(marker, null, null, null);
+        }
+
+        private void select(int id) {
+            filter = id;
+            if (id == 0 && search.length() != 0) search.setText("");
+            paintTabs();
+            request(false, true);
+        }
+
+        private void filters() {
+            hideKeyboard(search);
+            LinearLayout choices = abSheet(I18n.get(S.AB_LAB_FILTERS));
+            for (int id : AB_ORDER) {
+                abChoice(choices, I18n.get(AB_FILTERS[id]), id == scope(), () -> select(id));
+            }
+            openSheet(abScroll(choices));
+        }
+
+        private void showHoldback() {
+            LinearLayout warning = card(notice);
+            TextView detail = abText(I18n.get(S.AB_LAB_HELD), 14, false);
+            detail.setPadding(dp(16), dp(12), dp(16), 0);
+            warning.addView(detail);
+            navigation(warning, I18n.get(S.AB_LAB_APPLY_AGAIN), null, v -> {
+                AbLab.applyAgain();
+                refresh();
+            });
+        }
+
+        private void refresh() {
+            if (!AbLab.heldBack()) notice.removeAllViews();
+            request(false, false);
+        }
+
+        private void request(boolean delayed, boolean resetPosition) {
+            if (worker.isShutdown()) return;
+            ready = false;
+            toTop |= resetPosition;
+            if (resetPosition) limit = AbFlagSearch.CAP;
+            generation++;
+            search.removeCallbacks(lookup);
+            if (pending != null) pending.cancel(true);
+            if (delayed) search.postDelayed(lookup, 140);
+            else lookup();
+        }
+
+        private void lookup() {
+            if (worker.isShutdown()) return;
+            int ticket = generation;
+            String query = search.getText().toString().trim();
+            boolean includeValues = values.isChecked();
+            int selected = scope(), pageLimit = limit;
+            Locale language = locale;
+            pending = worker.submit(Safe.run("ab lab search", () -> {
+                Map<String, String> catalogue = AbLab.catalogue();
+                if (Thread.currentThread().isInterrupted()) return;
+                java.util.Set<String> pins = Prefs.abPins();
+                AbFlagSearch result = new AbFlagSearch(catalogue, AbLab.seen(), module,
+                        AbLab.overrides(), language, selected, query, includeValues, pins, pageLimit);
+                if (Thread.currentThread().isInterrupted()) return;
+                runOnUiThread(Safe.run("ab lab results", () -> {
+                    if (ticket != generation || worker.isShutdown() || !pages.contains(page.root)) return;
+                    overviewText = String.format(language, I18n.get(S.AB_LAB_SUMMARY),
+                            result.total, result.seen, result.changed);
+                    String capped = String.format(language, I18n.get(S.AB_LAB_CAPPED), pageLimit);
+                    summary.setText(result.capped ? capped
+                            : String.format(language, I18n.get(S.AB_LAB_FOUND), result.hits.size()));
+                    summary.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE);
+                    empty.setText(I18n.get(selected == 2 && result.changed == 0 && query.isEmpty()
+                            ? S.AB_LAB_NO_CHANGES : S.NOTHING_FOUND));
+                    empty.setVisibility(result.hits.isEmpty() ? View.VISIBLE : View.GONE);
+                    limited.setText(I18n.get(S.AB_SHOW_MORE));
+                    limited.setVisibility(result.capped ? View.VISIBLE : View.GONE);
+                    rows.submit(result.hits, selected, pins);
+                    if (toTop) list.setSelection(0);
+                    toTop = false;
+                    ready = true;
+                }));
+            }));
+        }
+
+        private boolean current(AbFlagSearch.Hit hit) {
+            if (!ready || sheet != null || pages.peek() != page.root || !rows.owns(hit)) return false;
+            if (java.util.Objects.equals(AbLab.overrideOf(hit.key), hit.custom)) return true;
+            refresh();
+            return false;
+        }
+
+        private boolean quick(AbFlagSearch.Hit hit) {
+            if (!current(hit)) return false;
+            if (scope() == 2) {
+                if (hit.custom == null) return false;
+                AbLab.clear(hit.key);
+            } else if (!AbCatalogUi.toggle(hit)) return false;
+            refresh();
+            return true;
+        }
+
+        private void edit(AbFlagSearch.Hit hit) {
+            if (!current(hit)) return;
+            hideKeyboard(search);
+            if (hit.kind == 'Z') {
+                openSheet(abBoolSheet(hit.key, hit.description, hit.original, hit.read, hit.module, hit.custom, this::refresh));
+            } else if (AbVariants.choices(hit).length != 0) {
+                openSheet(abVariantSheet(hit, this::refresh));
+            } else {
+                openSheet(abManualSheet(hit, this::refresh));
+            }
+        }
+    }
+
+    private void copyAbKey(String key) {
+        android.content.ClipboardManager board = getSystemService(android.content.ClipboardManager.class);
+        if (board == null) return;
+        board.setPrimaryClip(android.content.ClipData.newPlainText("flag", key));
+        android.widget.Toast.makeText(this, String.format(locale, I18n.get(S.AB_LAB_COPIED), key),
+                android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private void exportAbFlags() {
+        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json").putExtra(Intent.EXTRA_TITLE, FLAGS_FILE);
+        try {
+            startActivityForResult(create, SAVE_FLAGS);
+        } catch (RuntimeException unavailable) {
+            new Thread(Safe.run("ab lab export", () -> {
+                String json = AbLab.exportAllJson();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    android.content.ClipboardManager board = getSystemService(android.content.ClipboardManager.class);
+                    if (board == null) return;
+                    board.setPrimaryClip(android.content.ClipData.newPlainText("flags", json));
+                    android.widget.Toast.makeText(this, I18n.get(S.AB_LAB_EXPORTED), android.widget.Toast.LENGTH_SHORT).show();
+                });
+            }), "tpx-ab-copy").start();
+        }
+    }
+
+    private TextView abText(String value, float size, boolean bold) {
+        TextView text = new TextView(this);
+        text.setText(value);
+        text.setTypeface(bold ? Fonts.semibold(this) : Fonts.regular(this));
+        text.setTextColor(bold ? palette.textPrimary : palette.textSecondary);
+        text.setTextSize(size);
+        return text;
+    }
+
+    private ImageView abIcon(Glyph.Kind icon, S label, Runnable tap) {
+        ImageView button = new ImageView(this);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setImageDrawable(new Glyph(icon, palette.textPrimary, dp(24)));
+        button.setContentDescription(I18n.get(label));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null, null));
+        button.setOnClickListener(Safe.click("ab menu", v -> tap.run()));
+        return button;
+    }
+
+    private LinearLayout abSheet(String title) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPaddingRelative(dp(18), 0, dp(6), 0);
+        TextView label = abText(title, 17, true);
+        label.setTypeface(Fonts.bold(this));
+        label.setPadding(0, dp(8), 0, dp(8));
+        if (Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
+        top.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(abIcon(Glyph.Kind.CLOSE, S.CLOSE_PANEL, this::closeSheet),
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+        content.addView(top, new LinearLayout.LayoutParams(-1, -2));
+        return content;
+    }
+
+    private View abScroll(LinearLayout body) {
+        // Use the available space above the keyboard. Long keys and large text remain scrollable.
+        ScrollView scroll = new ScrollView(this) {
+            @Override protected void onMeasure(int width, int height) {
+                if (MeasureSpec.getMode(height) != MeasureSpec.EXACTLY) {
+                    int cap = getResources().getDisplayMetrics().heightPixels * 3 / 4;
+                    if (MeasureSpec.getMode(height) == MeasureSpec.AT_MOST) cap = Math.min(cap, MeasureSpec.getSize(height));
+                    height = MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST);
+                }
+                super.onMeasure(width, height);
+            }
+        };
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
+        return scroll;
+    }
+
+    /** Page choices pop the page. A flag choice must close only its own sheet. */
+    private void abChoice(LinearLayout content, String label, boolean selected, Runnable change) {
+        abChoice(content, label, null, selected, change);
+    }
+
+    private void abChoice(LinearLayout content, String label, String hint, boolean selected, Runnable change) {
+        LinearLayout option = row(content);
+        texts(option, label, hint);
+        ImageView mark = new ImageView(this);
+        mark.setImageDrawable(new Glyph(Glyph.Kind.CHECK, palette.accent, dp(22)));
+        mark.setVisibility(selected ? View.VISIBLE : View.INVISIBLE);
+        option.addView(mark, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        option.setSelected(selected);
+        option.setOnClickListener(Safe.click("ab choice", v -> {
+            closeSheet();
+            if (!selected) change.run();
+        }));
+    }
+
+    private LinearLayout abEditor(String key, String desc, char kind, String host, String module, Runnable refresh) {
+        String title = AbCatalogUi.listTitle(key, desc);
+        LinearLayout content = abSheet(title);
+        if (SettingsBackup.validPin(key)) {
+            LinearLayout top = (LinearLayout) content.getChildAt(0);
+            ImageView pin = abIcon(Glyph.Kind.BOOKMARK, S.AB_PIN, () -> {});
+            paintBookmark(pin, Prefs.abPins().contains(key));
+            pin.setOnClickListener(Safe.click("ab bookmark", v -> {
+                Prefs.pinAb(key, !Prefs.abPins().contains(key));
+                paintBookmark(pin, Prefs.abPins().contains(key));
+                refresh.run();
+            }));
+            top.addView(pin, 1, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
+        LinearLayout details = new LinearLayout(this);
+        details.setOrientation(LinearLayout.VERTICAL);
+        details.setVisibility(View.GONE);
+        TextView reveal = abText(I18n.get(S.AB_LAB_DETAILS), 14, false);
+        reveal.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        reveal.setMinHeight(dp(48));
+        reveal.setPaddingRelative(dp(18), 0, dp(18), 0);
+        reveal.setCompoundDrawablePadding(dp(6));
+        Glyph expand = new Glyph(Glyph.Kind.EXPAND, palette.textSecondary, dp(18));
+        Glyph collapse = new Glyph(Glyph.Kind.COLLAPSE, palette.textSecondary, dp(18));
+        reveal.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, expand, null);
+        TextView source = abText("", 13.5f, false);
+        reveal.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null, null));
+        reveal.setOnClickListener(v -> {
+            boolean open = details.getVisibility() != View.VISIBLE;
+            details.setVisibility(open ? View.VISIBLE : View.GONE);
+            reveal.setSelected(open);
+            reveal.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, open ? collapse : expand, null);
+            reveal.setText(I18n.get(open ? S.AB_LAB_HIDE_DETAILS : S.AB_LAB_DETAILS));
+            if (open && source.length() == 0) {
+                // Large JSON defaults are only laid out if the user asks for them.
+                String info = abKindShort(kind);
+                if (host != null) info += "  ·  TikTok  " + abSourceValue(AbLab.valueOf(host));
+                if (module != null) info += "\n" + I18n.get(S.AB_LAB_MOD_BADGE) + "  " + abSourceValue(module);
+                source.setText(info);
+            }
+        });
+        content.addView(reveal, new LinearLayout.LayoutParams(-1, -2));
+        content.addView(details, new LinearLayout.LayoutParams(-1, -2));
+        if (!TextUtils.isEmpty(desc) && !title.equals(desc)) {
+            TextView meaning = abText(desc, 14, false);
+            meaning.setPaddingRelative(dp(18), 0, dp(18), dp(6));
+            details.addView(meaning, new LinearLayout.LayoutParams(-1, -2));
+        }
+        TextView detail = abText(key, 13, false);
+        detail.setTypeface(Typeface.MONOSPACE);
+        detail.setTextDirection(View.TEXT_DIRECTION_LTR);
+        detail.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+        detail.setTextIsSelectable(true);
+        detail.setPaddingRelative(dp(18), 0, dp(18), dp(6));
+        details.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+        source.setTextIsSelectable(true);
+        source.setTextDirection(View.TEXT_DIRECTION_LTR);
+        source.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+        source.setPaddingRelative(dp(18), dp(2), dp(18), dp(12));
+        source.setLineSpacing(0, 1.12f);
+        details.addView(source, new LinearLayout.LayoutParams(-1, -2));
+        TextView copy = abText(I18n.get(S.AB_COPY_KEY), 14, true);
+        copy.setPaddingRelative(dp(18), 0, dp(18), 0);
+        copy.setGravity(Gravity.CENTER_VERTICAL);
+        copy.setMinHeight(dp(48));
+        copy.setOnClickListener(Safe.click("ab copy", v -> copyAbKey(key)));
+        details.addView(copy, new LinearLayout.LayoutParams(-1, -2));
+        View rule = new View(this);
+        rule.setBackgroundColor(palette.hairline);
+        content.addView(rule, new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.5f))));
+        return content;
+    }
+
+    private void paintBookmark(ImageView pin, boolean pinned) {
+        pin.setSelected(pinned);
+        pin.setContentDescription(I18n.get(pinned ? S.AB_UNPIN : S.AB_PIN));
+        pin.setTooltipText(pin.getContentDescription());
+        pin.setImageDrawable(new Glyph(pinned ? Glyph.Kind.BOOKMARK_FILLED : Glyph.Kind.BOOKMARK,
+                palette.textPrimary, dp(22)));
+    }
+
+    private static String abSourceValue(String value) {
+        return value.isEmpty() ? "\"\"" : value;
+    }
+
+    private static String abKindShort(char kind) {
+        switch (kind) {
+            case 'Z': return "BOOL";
+            case 'I': return "INT";
+            case 'J': return "LONG";
+            case 'F': return "FLOAT";
+            case 'D': return "DOUBLE";
+            case 'O': return "JSON";
+            default: return "STR";
+        }
+    }
+
+    private View abManualSheet(AbFlagSearch.Hit hit, Runnable onChanged) {
+        return abValueSheet(hit.key, hit.description, hit.kind, hit.original, hit.read, hit.module, hit.custom, onChanged);
+    }
+
+    private void automaticChoice(LinearLayout choices, String key, boolean automatic,
+                                 String module, String current, Runnable onChanged) {
+        String origin = module == null ? "TikTok" : I18n.get(S.AB_LAB_MOD_BADGE);
+        String hint = current == null ? origin : origin + " · " + current;
+        abChoice(choices, I18n.get(S.AB_AUTO), hint, automatic, () -> {
+            AbLab.clear(key);
+            onChanged.run();
+        });
+    }
+
+    private View abVariantSheet(AbFlagSearch.Hit hit, Runnable onChanged) {
+        String host = hit.read == null ? hit.original : hit.read;
+        String module = AbCatalogUi.moduleValue(hit.kind, hit.module);
+        String fallback = module == null ? AbLab.valueOf(host) : module;
+        S inherited = AbVariants.label(hit, fallback);
+        LinearLayout content = abEditor(hit.key, hit.description, hit.kind, host, module, onChanged);
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.VERTICAL);
+        content.addView(choices, 1, new LinearLayout.LayoutParams(-1, -2));
+        automaticChoice(choices, hit.key, hit.custom == null, module,
+                inherited == null ? null : I18n.get(inherited), onChanged);
+        String current = AbLab.valueOf(hit.custom);
+        for (AbVariants.Choice choice : AbVariants.choices(hit)) {
+            abChoice(choices, I18n.get(choice.label), choice.value.equals(current), () -> {
+                AbLab.set(hit.key, hit.kind, choice.value);
+                onChanged.run();
+            });
+        }
+        navigation(choices, I18n.get(S.AB_MANUAL), hit.custom != null && AbVariants.label(hit, current) == null
+                ? AbCatalogUi.compact(current, 12) : null, v -> openSheet(abManualSheet(hit, onChanged)));
+        return abScroll(content);
+    }
+
+    private View abBoolSheet(String key, String desc, String defTyped, String seenTyped, String modTyped,
+                             String customTyped, Runnable onChanged) {
+        String current = AbCatalogUi.moduleValue('Z', customTyped);
+        String module = AbCatalogUi.moduleValue('Z', modTyped);
+        LinearLayout content = abEditor(key, desc, 'Z', seenTyped == null ? defTyped : seenTyped, module, onChanged);
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.VERTICAL);
+        content.addView(choices, 1, new LinearLayout.LayoutParams(-1, -2));
+        String fallback = module == null ? AbCatalogUi.moduleValue('Z', seenTyped == null ? defTyped : seenTyped) : module;
+        automaticChoice(choices, key, current == null, module, fallback == null ? null
+                : I18n.get("true".equals(fallback) ? S.AB_STATE_ON : S.AB_STATE_OFF), onChanged);
+        abChoice(choices, I18n.get(S.AB_LAB_ON), "true".equals(current), () -> {
+            AbLab.set(key, 'Z', "true");
+            onChanged.run();
+        });
+        abChoice(choices, I18n.get(S.AB_LAB_OFF), "false".equals(current), () -> {
+            AbLab.set(key, 'Z', "false");
+            onChanged.run();
+        });
+        return abScroll(content);
+    }
+
+    private View abValueSheet(String key, String desc, char kind, String defTyped, String seenTyped, String modTyped,
+                              String customTyped, Runnable onChanged) {
+        String host = seenTyped != null ? seenTyped : defTyped;
+        String module = AbCatalogUi.moduleValue(kind, modTyped);
+        String initial = customTyped != null ? AbLab.valueOf(customTyped) : module != null ? module : AbLab.valueOf(host);
+        LinearLayout content = abEditor(key, desc, kind, host, module, onChanged);
+        LinearLayout editor = new LinearLayout(this);
+        editor.setOrientation(LinearLayout.VERTICAL);
+        editor.setPadding(dp(18), dp(14), dp(18), dp(8));
+        content.addView(editor, new LinearLayout.LayoutParams(-1, -2));
+
+        EditText raw = new EditText(this);
+        raw.setTextColor(palette.textPrimary);
+        raw.setTextSize(kind == 'O' ? 13 : 16);
+        if (kind == 'I' || kind == 'J' || kind == 'F' || kind == 'D') {
+            // Request a numeric keyboard without a DigitsKeyListener rewriting values like 1.0E-6.
+            raw.setRawInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED
+                    | (kind == 'F' || kind == 'D' ? InputType.TYPE_NUMBER_FLAG_DECIMAL : 0));
+            raw.setSelectAllOnFocus(true);
+        } else {
+            raw.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            raw.setMinLines(kind == 'O' ? 3 : 1);
+            raw.setMaxLines(kind == 'O' ? 10 : 5);
+        }
+        raw.setTextDirection(View.TEXT_DIRECTION_LTR);
+        raw.setTypeface(kind == 'O' ? Typeface.MONOSPACE : Fonts.regular(this));
+        raw.setContentDescription(key);
+        raw.setBackground(rounded(palette.field == palette.card ? palette.background : palette.field, dp(8)));
+        raw.setPadding(dp(12), dp(12), dp(12), dp(12));
+        raw.setMinHeight(dp(48));
+        raw.setText(initial);
+
+        TextView invalid = abText("", 14, false);
+        invalid.setPadding(dp(18), dp(6), dp(18), dp(6));
+        invalid.setTextColor(palette.dark ? 0xFFFF889B : 0xFFBB1638);
+        invalid.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        invalid.setVisibility(View.GONE);
+        java.util.function.Consumer<String> error = problem -> {
+            invalid.setText(String.format(locale, I18n.get(S.AB_LAB_INVALID), AbCatalogUi.compact(problem, 60)));
+            invalid.setVisibility(View.VISIBLE);
+        };
+
+        // A single scrolling surface avoids trapping the last fields behind the keyboard.
+        AbLabForm[] form = {kind == 'O' ? AbLabForm.of(this, palette, initial) : null};
+        boolean[] formMode = {form[0] != null};
+        FrameLayout fields = new FrameLayout(this);
+        if (formMode[0]) {
+            fields.addView(form[0].view);
+            View modes = segmented(new String[]{I18n.get(S.AB_LAB_FORM), I18n.get(S.AB_LAB_RAW_JSON)},
+                    () -> formMode[0] ? 0 : 1, picked -> {
+                        if (picked == 0) {
+                            AbLabForm rebuilt = AbLabForm.of(this, palette, raw.getText().toString());
+                            if (rebuilt == null) {
+                                error.accept("JSON");
+                                return;
+                            }
+                            form[0] = rebuilt;
+                            fields.removeAllViews();
+                            fields.addView(rebuilt.view);
+                        } else {
+                            StringBuilder failed = new StringBuilder();
+                            String json = form[0].toJson(failed);
+                            if (json == null) {
+                                error.accept(failed.toString());
+                                return;
+                            }
+                            raw.setText(json);
+                        }
+                        invalid.setVisibility(View.GONE);
+                        formMode[0] = picked == 0;
+                        fields.setVisibility(formMode[0] ? View.VISIBLE : View.GONE);
+                        raw.setVisibility(formMode[0] ? View.GONE : View.VISIBLE);
+                    });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+            p.bottomMargin = dp(8);
+            editor.addView(modes, p);
+            editor.addView(fields, new LinearLayout.LayoutParams(-1, -2));
+            raw.setVisibility(View.GONE);
+        }
+        editor.addView(raw, new LinearLayout.LayoutParams(-1, -2));
+        if (customTyped != null) {
+            String fallback = module == null
+                    ? "TikTok · " + AbCatalogUi.compact(host == null ? null : AbLab.valueOf(host), 32)
+                    : I18n.get(S.AB_LAB_MOD_BADGE) + " · " + AbCatalogUi.compact(module, 32);
+            navigation(content, I18n.get(S.AB_LAB_RESET_ONE), fallback, v -> {
+                AbLab.clear(key);
+                closeSheet();
+                onChanged.run();
+            });
+        }
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(abScroll(content), new LinearLayout.LayoutParams(-1, -2, 1));
+        panel.addView(invalid, new LinearLayout.LayoutParams(-1, -2));
+        abActions(panel, I18n.get(S.AB_LAB_SAVE), () -> {
+            String value;
+            if (formMode[0]) {
+                StringBuilder failed = new StringBuilder();
+                value = form[0].toJson(failed);
+                if (value == null) {
+                    error.accept(failed.toString());
+                    return;
+                }
+            } else {
+                value = raw.getText().toString();
+                if (kind != 'S') value = value.trim();
+                String problem = AbLab.validateValue(kind, value);
+                if (problem != null) {
+                    error.accept(kind == 'O' ? "JSON" : abKindShort(kind));
+                    return;
+                }
+            }
+            AbLab.set(key, kind, value);
+            closeSheet();
+            onChanged.run();
+        });
+        return panel;
+    }
+
+    private void abActions(LinearLayout panel, String action, Runnable confirm) {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setPadding(dp(12), dp(6), dp(12), dp(6));
+        TextView cancel = abText(getString(android.R.string.cancel), 15, true);
+        TextView apply = abText(action, 15, true);
+        for (TextView button : new TextView[]{cancel, apply}) {
+            button.setMinHeight(dp(48));
+            button.setGravity(Gravity.CENTER);
+            button.setPadding(dp(8), dp(8), dp(8), dp(8));
+            actions.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        cancel.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null,
+                rounded(0xFFFFFFFF, dp(8))));
+        cancel.setOnClickListener(Safe.click("ab cancel", v -> closeSheet()));
+        apply.setTextColor(palette.background);
+        apply.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.dark ? 0x22000000 : 0x33FFFFFF),
+                rounded(palette.textPrimary, dp(8)), null));
+        apply.setOnClickListener(Safe.click("ab save", v -> confirm.run()));
+        panel.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private View abResetSheet(Runnable onChanged) {
+        LinearLayout content = abSheet(I18n.get(S.AB_LAB_RESET_ALL));
+        TextView message = abText(I18n.get(S.AB_LAB_RESET_ASK), 15, false);
+        message.setPadding(dp(18), dp(4), dp(18), dp(14));
+        content.addView(message);
+        abActions(content, I18n.get(S.AB_LAB_RESET_ONE), () -> {
+            AbLab.clearAll();
+            closeSheet();
+            onChanged.run();
+        });
+        return abScroll(content);
     }
 
     /** TikTok's own flame picture, the default of auto streaks. */
@@ -1938,7 +3074,7 @@ public final class ModSettingsActivity extends Activity {
         nameParams.setMarginStart(dp(10));
         head.addView(name, nameParams);
         TextView days = new TextView(this);
-        days.setText("125");
+        days.setText(java.text.NumberFormat.getIntegerInstance(locale).format(125));
         days.setTextColor(palette.textSecondary);
         days.setTextSize(13);
         days.setTypeface(Fonts.semibold(this));
@@ -1971,6 +3107,7 @@ public final class ModSettingsActivity extends Activity {
         page.section(I18n.get(S.STREAK_SETTINGS));
         LinearLayout settings = page.card();
         LinearLayout timeRow = row(settings);
+        timeRow.setTag(S.STREAK_TIME);
         texts(timeRow, I18n.get(S.STREAK_TIME), null);
         TextView chip = new TextView(this);
         chip.setTextColor(palette.textPrimary);
@@ -2013,8 +3150,8 @@ public final class ModSettingsActivity extends Activity {
             panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
         }));
 
-        TextView what = navigation(settings, I18n.get(S.STREAK_SEND), stickerLabel(), view -> openSheet(stickerSheet()));
-        TextView whom = navigation(settings, I18n.get(S.STREAK_RECIPIENTS), recipientsLabel(), view -> openSheet(recipientsSheet()));
+        TextView what = navigation(settings, S.STREAK_SEND, stickerLabel(), view -> openSheet(stickerSheet()));
+        TextView whom = navigation(settings, S.STREAK_RECIPIENTS, recipientsLabel(), view -> openSheet(recipientsSheet()));
         page.footer(I18n.get(S.STREAK_TIME_NOTE));
 
         // "Selected: N" needs the streak chats; read them once, quietly, while the page opens.
@@ -2028,9 +3165,9 @@ public final class ModSettingsActivity extends Activity {
         String[] shownSticker = {null};
         return () -> {
             int minute = StreakTiming.minuteOfDay(Prefs.number(Prefs.STREAK_TIME));
-            String time = minute < 0 ? null : String.format(Locale.US, "%02d:%02d", minute / 60, minute % 60);
+            String time = minute < 0 ? null : String.format(locale, "%02d:%02d", minute / 60, minute % 60);
             chip.setText(time == null ? I18n.get(S.STREAK_AUTO) : time);
-            stamp.setText(time == null ? I18n.get(S.STREAK_PREVIEW_FADING) : String.format(I18n.get(S.STREAK_TODAY), time));
+            stamp.setText(time == null ? I18n.get(S.STREAK_PREVIEW_FADING) : String.format(locale, I18n.get(S.STREAK_TODAY), time));
             wheels.setVisibility(minute < 0 ? View.GONE : View.VISIBLE);
             if (modes.getTag() instanceof Runnable) ((Runnable) modes.getTag()).run();
             what.setText(stickerLabel());
@@ -2046,7 +3183,9 @@ public final class ModSettingsActivity extends Activity {
             }
             boolean on = Prefs.on(Prefs.AUTO_STREAK);
             for (View part : new View[]{preview, settings}) {
-                part.animate().alpha(on ? 1f : 0.35f).setDuration(motion() ? 180 : 0).start();
+                float alpha = on ? 1f : 0.35f;
+                if (motion()) part.animate().alpha(alpha).setDuration(180).start();
+                else part.setAlpha(alpha);
                 enable(part, on);
             }
         };
@@ -2066,7 +3205,10 @@ public final class ModSettingsActivity extends Activity {
         picker.setMinValue(0);
         picker.setMaxValue(max);
         picker.setValue(value);
-        picker.setFormatter(number -> String.format(Locale.US, "%02d", number));
+        java.text.NumberFormat twoDigits = java.text.NumberFormat.getIntegerInstance(locale);
+        twoDigits.setMinimumIntegerDigits(2);
+        twoDigits.setGroupingUsed(false);
+        picker.setFormatter(number -> twoDigits.format(number));
         picker.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         picker.setBackground(rounded(palette.pressed, dp(12)));
         if (Build.VERSION.SDK_INT >= 29) {
@@ -2132,8 +3274,11 @@ public final class ModSettingsActivity extends Activity {
         heading.setTextColor(palette.textPrimary);
         heading.setTextSize(18);
         heading.setTypeface(Fonts.bold(this));
-        heading.setPadding(dp(18), 0, dp(18), 0);
+        heading.setPadding(dp(18), 0, dp(18), description == null ? dp(8) : 0);
+        if (description == null) heading.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         content.addView(heading);
+        if (description == null) return;
         TextView line = new TextView(this);
         line.setText(description);
         line.setTextColor(palette.textSecondary);
@@ -2147,7 +3292,8 @@ public final class ModSettingsActivity extends Activity {
     private View capped(View body) {
         ScrollView scroll = new ScrollView(this) {
             @Override protected void onMeasure(int width, int height) {
-                int cap = (int) (getResources().getDisplayMetrics().heightPixels * 0.5f);
+                int cap = getResources().getDisplayMetrics().heightPixels / 2;
+                if (MeasureSpec.getMode(height) != MeasureSpec.UNSPECIFIED) cap = Math.min(cap, MeasureSpec.getSize(height));
                 super.onMeasure(width, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST));
             }
         };
@@ -2194,7 +3340,7 @@ public final class ModSettingsActivity extends Activity {
         content.addView(modes, modeParams);
         content.addView(capped(list));
         TextView status = new TextView(this);
-        status.setText(I18n.get(S.STREAK_LOADING));
+        status.setText(I18n.get(S.STREAK_RECIPIENTS_LOADING));
         status.setTextColor(palette.textSecondary);
         status.setTextSize(14);
         status.setGravity(Gravity.CENTER);
@@ -2364,12 +3510,16 @@ public final class ModSettingsActivity extends Activity {
                 cell.addView(mark, markParams);
             }
             cell.setContentDescription(sticker.title);
-            cell.setOnClickListener(Safe.click("settings", view -> view.animate().scaleX(0.9f).scaleY(0.9f).setDuration(90).withEndAction(() -> {
+            Runnable choose = () -> {
                 Prefs.setText(Prefs.STREAK_STICKER, sticker.id);
                 Prefs.setText(Prefs.STREAK_STICKER_TITLE, sticker.id.isEmpty() ? "" : sticker.title);
                 Prefs.setText(Prefs.STREAK_STICKER_URL, sticker.id.isEmpty() || sticker.previews.isEmpty() ? "" : sticker.previews.get(0));
                 closeSheet();
-            }).start()));
+            };
+            cell.setOnClickListener(Safe.click("settings", view -> {
+                if (motion()) view.animate().scaleX(0.9f).scaleY(0.9f).setDuration(90).withEndAction(choose).start();
+                else choose.run();
+            }));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(76), 1);
             params.setMargins(dp(4), dp(4), dp(4), dp(4));
             line.addView(cell, params);
@@ -2377,31 +3527,48 @@ public final class ModSettingsActivity extends Activity {
         while (line != null && line.getChildCount() < 4) line.addView(new View(this), new LinearLayout.LayoutParams(0, dp(76), 1));
     }
 
-    /** A few at a time, so a long favourites list does not open dozens of connections at once. */
-    private static final java.util.concurrent.ExecutorService PICTURES = java.util.concurrent.Executors.newFixedThreadPool(4);
-    /** Sticker pictures already fetched in this session, by sticker id. */
-    private static final android.util.LruCache<String, byte[]> PICTURE_CACHE = new android.util.LruCache<String, byte[]>(8 << 20) {
-        @Override protected int sizeOf(String key, byte[] value) { return value.length; }
-    };
+    // Construct these only if an image-bearing page is opened. Do not retain activity views
+    // or a full image cache for the lifetime of TikTok's main process.
+    private java.util.concurrent.ExecutorService pictures;
+    private android.util.LruCache<String, byte[]> pictureCache;
 
-    /**
-     * A sticker preview: from memory, then from TikTok's cache folder, then from the first mirror
-     * that answers (and kept for next time). Decoded at cell size; animated ones play.
-     */
+    @Override protected void onDestroy() {
+        lastImport = null;
+        stopSheetWork();
+        if (pictures != null) pictures.shutdownNow();
+        if (pictureCache != null) pictureCache.evictAll();
+        super.onDestroy();
+    }
+
     private void loadPicture(ImageView view, String id, java.util.List<String> urls) {
-        java.io.File file = new java.io.File(new java.io.File(getCacheDir(), "tpx_stickers"), id.replaceAll("[^0-9A-Za-z_-]", "_"));
-        PICTURES.execute(Safe.run("settings", () -> {
-            byte[] bytes = PICTURE_CACHE.get(id);
+        if (isFinishing() || isDestroyed()) return;
+        if (pictures == null) {
+            pictures = java.util.concurrent.Executors.newFixedThreadPool(lowRam ? 1 : 3);
+            pictureCache = new android.util.LruCache<String, byte[]>(lowRam ? 1 << 20 : 6 << 20) {
+                @Override protected int sizeOf(String key, byte[] value) { return value.length; }
+            };
+        }
+        int limit = Math.min(dp(72), lowRam ? 160 : 384);
+        int byteLimit = lowRam ? 2 << 20 : 6 << 20;
+        boolean animate = Build.VERSION.SDK_INT >= 28 && motion();
+        Object request = new Object();
+        view.setTag(request);
+        java.lang.ref.WeakReference<ImageView> target = new java.lang.ref.WeakReference<>(view);
+        pictures.execute(Safe.run("settings", () -> {
+            if (isFinishing() || isDestroyed() || target.get() == null) return;
+            java.io.File file = new java.io.File(new java.io.File(getCacheDir(), "tpx_stickers"),
+                    id.replaceAll("[^0-9A-Za-z_-]", "_"));
+            byte[] bytes = pictureCache.get(id);
             if (bytes == null && file.isFile()) {
-                try {
-                    bytes = java.nio.file.Files.readAllBytes(file.toPath());
+                try (java.io.InputStream input = new java.io.FileInputStream(file)) {
+                    bytes = PreviewImage.read(input, file.length(), byteLimit);
                 } catch (java.io.IOException ignored) {
                     bytes = null;
                 }
             }
             if (bytes == null) {
-                bytes = fetch(urls);
-                if (bytes == null) return;
+                bytes = fetch(urls, byteLimit);
+                if (bytes == null || Thread.currentThread().isInterrupted()) return;
                 try {
                     java.io.File folder = file.getParentFile();
                     if (folder != null && (folder.isDirectory() || folder.mkdirs())) java.nio.file.Files.write(file.toPath(), bytes);
@@ -2409,17 +3576,23 @@ public final class ModSettingsActivity extends Activity {
                     // Shown anyway; fetched again next time.
                 }
             }
-            PICTURE_CACHE.put(id, bytes);
+            if (isDestroyed() || target.get() == null || Thread.currentThread().isInterrupted()) return;
+            if (bytes.length <= pictureCache.maxSize()) pictureCache.put(id, bytes);
             try {
-                android.graphics.drawable.Drawable picture = Build.VERSION.SDK_INT >= 28 ? decoded(bytes, dp(72)) : still(bytes);
+                android.graphics.drawable.Drawable picture = Build.VERSION.SDK_INT >= 28 && animate
+                        ? decoded(bytes, limit) : still(bytes, limit);
                 runOnUiThread(() -> {
-                    view.setImageDrawable(picture);
-                    if (Build.VERSION.SDK_INT >= 28 && picture instanceof android.graphics.drawable.AnimatedImageDrawable) {
+                    ImageView dest = target.get();
+                    if (isFinishing() || isDestroyed() || dest == null || !dest.isAttachedToWindow()
+                            || dest.getTag() != request) return;
+                    dest.setImageDrawable(picture);
+                    if (Build.VERSION.SDK_INT >= 28 && motion()
+                            && picture instanceof android.graphics.drawable.AnimatedImageDrawable) {
                         ((android.graphics.drawable.AnimatedImageDrawable) picture).start();
                     }
                 });
             } catch (Exception broken) {
-                PICTURE_CACHE.remove(id);
+                pictureCache.remove(id);
                 file.delete();
             }
         }));
@@ -2437,27 +3610,32 @@ public final class ModSettingsActivity extends Activity {
                 });
     }
 
-    /** Android 8.1 has no ImageDecoder: a plain picture, the first frame of an animated one. */
-    private android.graphics.drawable.Drawable still(byte[] bytes) throws java.io.IOException {
-        android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+    /** Android 8.1 and reduced motion use a sampled first frame, never a full-size avatar. */
+    private android.graphics.drawable.Drawable still(byte[] bytes, int limit) throws java.io.IOException {
+        android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+        options.inSampleSize = PreviewImage.sample(options.outWidth, options.outHeight, limit);
+        options.inJustDecodeBounds = false;
+        android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         if (bitmap == null) throw new java.io.IOException("not a picture");
         return new android.graphics.drawable.BitmapDrawable(getResources(), bitmap);
     }
 
-    private byte[] fetch(java.util.List<String> urls) {
+    private byte[] fetch(java.util.List<String> urls, int maxBytes) {
         for (String url : urls) {
-            if (isFinishing()) return null;
+            if (isFinishing() || isDestroyed() || Thread.currentThread().isInterrupted()) return null;
             java.net.HttpURLConnection connection = null;
             try {
                 connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
                 connection.setConnectTimeout(8_000);
                 connection.setReadTimeout(12_000);
                 if (connection.getResponseCode() != 200) continue;
-                try (java.io.InputStream input = connection.getInputStream();
-                     java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
-                    byte[] buffer = new byte[16 * 1024];
-                    for (int read; (read = input.read(buffer)) > 0; ) output.write(buffer, 0, read);
-                    if (output.size() > 0) return output.toByteArray();
+                long length = connection.getContentLengthLong();
+                if (length > maxBytes) continue;
+                try (java.io.InputStream input = connection.getInputStream()) {
+                    byte[] data = PreviewImage.read(input, length, maxBytes);
+                    if (data != null) return data;
                 }
             } catch (Exception ignored) {
                 // Next mirror.
@@ -2480,7 +3658,7 @@ public final class ModSettingsActivity extends Activity {
     }
 
     private View savePage() {
-        Page page = new Page(I18n.get(S.DL_PLACE), true);
+        Page page = new Page(I18n.get(S.DL_PLACE));
         TextView example = new TextView(this);
         Runnable preview = Safe.run("settings", () -> {
             long now = System.currentTimeMillis();
@@ -2496,10 +3674,10 @@ public final class ModSettingsActivity extends Activity {
         page.card().addView(choiceSheet(Prefs.DOWNLOAD_PLACE, places, place -> I18n.get(PLACE_NAMES[place]),
                 S.DL_PLACE_FOOTER, preview));
         page.section(I18n.get(S.DL_FOLDER));
-        EditText folder = textField(page.card(), Prefs.DOWNLOAD_FOLDER, DownloadName.DEFAULT_FOLDER);
+        EditText folder = textField(page.card(), Prefs.DOWNLOAD_FOLDER, DownloadName.DEFAULT_FOLDER, preview);
         page.footer(I18n.get(S.DL_FOLDER_FOOTER));
         page.section(I18n.get(S.DL_NAME));
-        EditText name = textField(page.card(), Prefs.DOWNLOAD_NAME, "TikTok_{id}_…");
+        EditText name = textField(page.card(), Prefs.DOWNLOAD_NAME, "TikTok_{id}_…", preview);
         page.footer(I18n.get(S.DL_NAME_FOOTER));
         example.setTextColor(palette.textSecondary);
         example.setTextSize(13);
@@ -2510,33 +3688,45 @@ public final class ModSettingsActivity extends Activity {
         for (EditText field : new EditText[]{folder, name}) {
             field.setSingleLine(true);
             field.setMinLines(1);
-            field.addTextChangedListener(new TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-                @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-                @Override public void afterTextChanged(Editable s) { preview.run(); }
-            });
         }
         preview.run();
         return page.root;
     }
 
     private View excludePage() {
-        Page page = new Page(I18n.get(S.TRANSLATE_EXCLUDE), true);
-        textField(page.card(), Prefs.TRANSLATE_EXCLUDE, I18n.get(S.TRANSLATE_EXCLUDE_HINT));
-        return page.root;
-    }
-
-    /** Speeds offered in TikTok's own speed menu. */
-    private View speedsPage() {
-        Page page = new Page(I18n.get(S.SPEEDS), true);
-        textField(page.card(), Prefs.SPEEDS, "0.75, 1, 1.25, 1.5, 2, 3");
-        page.footer(I18n.get(S.SPEEDS_FOOTER));
+        Page page = new Page(I18n.get(S.TRANSLATE_CODES));
+        EditText field = textField(page.card(), Prefs.TRANSLATE_EXCLUDE, I18n.get(S.TRANSLATE_EXCLUDE_HINT));
+        TextView summary = new TextView(this);
+        summary.setTypeface(Fonts.regular(this));
+        summary.setTextSize(14);
+        summary.setTextColor(palette.textSecondary);
+        summary.setPaddingRelative(dp(24), dp(10), dp(24), 0);
+        summary.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        page.content.addView(summary);
+        Runnable explain = () -> {
+            String input = field.getText().toString();
+            String unknown = CommentTranslatePolicy.invalidCodes(input);
+            String labels = CommentTranslatePolicy.languageNames(input, I18n.labelLocale());
+            String warning = unknown.isEmpty() ? "" : String.format(locale, I18n.get(S.TRANSLATE_INVALID_CODES), unknown);
+            summary.setText(labels.isEmpty() ? warning : warning.isEmpty() ? labels : labels + "\n" + warning);
+            summary.setVisibility(summary.length() == 0 ? View.GONE : View.VISIBLE);
+        };
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) {
+                field.removeCallbacks(explain);
+                field.postDelayed(explain, 240);
+            }
+        });
+        explain.run();
+        page.footer(I18n.get(S.TRANSLATE_EXCLUDE_INFO));
         return page.root;
     }
 
     /** The user's own filter: words and hashtags, authors, minimum likes and views. */
     private View filterPage() {
-        Page page = new Page(I18n.get(S.CUSTOM_FILTER), true);
+        Page page = new Page(I18n.get(S.CUSTOM_FILTER));
         page.section(I18n.get(S.FILTER_WORDS));
         textField(page.card(), Prefs.FILTER_WORDS, I18n.get(S.FILTER_WORDS_HINT));
         page.section(I18n.get(S.FILTER_AUTHORS));
@@ -2560,6 +3750,10 @@ public final class ModSettingsActivity extends Activity {
     }
 
     private EditText textField(LinearLayout card, String key, String hint) {
+        return textField(card, key, hint, null);
+    }
+
+    private EditText textField(LinearLayout card, String key, String hint, Runnable afterSave) {
         EditText field = new EditText(this);
         field.setBackground(null);
         field.setText(Prefs.text(key));
@@ -2573,13 +3767,22 @@ public final class ModSettingsActivity extends Activity {
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setPadding(dp(16), dp(12), dp(16), dp(12));
-        field.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable s) { Prefs.setText(key, s.toString()); }
+        saveAfterTyping(field, () -> {
+            Prefs.setText(key, field.getText().toString());
+            if (afterSave != null) afterSave.run();
         });
         card.addView(field, new LinearLayout.LayoutParams(-1, -2));
         return field;
+    }
+
+    private void saveAfterTyping(EditText field, Runnable save) {
+        Runnable writer = Safe.run("save settings field", save);
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) { edits.changed(writer); }
+        });
+        field.setOnFocusChangeListener((view, focused) -> { if (!focused) edits.flush(); });
     }
 
     private void numberRow(LinearLayout card, String title, String key) {
@@ -2600,18 +3803,14 @@ public final class ModSettingsActivity extends Activity {
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(10)});
         field.setPadding(dp(10), dp(6), dp(10), dp(6));
         field.setMinWidth(dp(96));
-        field.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable s) {
-                long parsed;
-                try {
-                    parsed = s.length() == 0 ? 0 : Long.parseLong(s.toString());
-                } catch (NumberFormatException error) {
-                    parsed = 0;
-                }
-                Prefs.setNumber(key, parsed);
+        saveAfterTyping(field, () -> {
+            long parsed;
+            try {
+                parsed = field.length() == 0 ? 0 : Long.parseLong(field.getText().toString());
+            } catch (NumberFormatException error) {
+                parsed = 0;
             }
+            Prefs.setNumber(key, parsed);
         });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
         params.setMarginStart(dp(12));
@@ -2620,61 +3819,84 @@ public final class ModSettingsActivity extends Activity {
     }
 
     private void buildRegion(Page page, LinearLayout card) {
-        TextView regionValue = navigation(card, I18n.get(S.REGION), regionLabel(),
+        TextView regionValue = navigation(card, S.REGION, null,
                 view -> push(regionPage(), true));
         View languageRow = toggle(card, S.REGION_LANGUAGE, S.REGION_LANGUAGE_DESC, Prefs.REGION_LANGUAGE);
         View ownRow = toggle(card, S.FEED_REGION_OWN, S.FEED_REGION_OWN_DESC, Prefs.FEED_REGION_OWN);
-        TextView feedValue = navigation(card, I18n.get(S.FEED_REGION), feedRegionLabel(),
+        TextView feedValue = navigation(card, S.FEED_REGION, null,
                 view -> push(regionPage(S.FEED_REGION, Prefs.text(Prefs.FEED_REGION), false,
                         iso -> Prefs.setText(Prefs.FEED_REGION, iso)), true));
         View feedRow = (View) feedValue.getParent();
         page.footer(I18n.get(S.REGION_DESC));
-        regionValue.setCompoundDrawablePadding(dp(8));
-        feedValue.setCompoundDrawablePadding(dp(8));
         Runnable sync = () -> {
-            regionValue.setText(regionLabel());
-            String flag = RegionFlag.of(Prefs.region());
-            regionValue.setCompoundDrawablesRelative(flag == null ? null : new FlagDot(flag, dp(18)), null, null, null);
+            updateCountry(regionValue, Prefs.region(), S.OFF);
             boolean spoofing = !Prefs.region().isEmpty();
             languageRow.setVisibility(spoofing ? View.VISIBLE : View.GONE);
             ownRow.setVisibility(spoofing ? View.VISIBLE : View.GONE);
             feedRow.setVisibility(spoofing && Prefs.on(Prefs.FEED_REGION_OWN) ? View.VISIBLE : View.GONE);
-            feedValue.setText(feedRegionLabel());
-            String feedFlag = RegionFlag.of(Prefs.feedRegion());
-            feedValue.setCompoundDrawablesRelative(feedFlag == null ? null : new FlagDot(feedFlag, dp(18)), null, null, null);
+            updateCountry(feedValue, Prefs.feedRegion(), S.FEED_REGION_PICK);
+            page.showInfo(spoofing);
         };
         sync.run();
         page.root.setTag(sync);
     }
 
-    /**
-     * A group of rows: one quiet card with hairlines between its rows, so a switch always sits
-     * inside a shape rather than floating on the page.
-     */
     /** A quiet heading over the next card. */
     private void header(LinearLayout parent, String title) {
         TextView header = new TextView(this);
         header.setText(title);
-        header.setTextColor(palette.textTertiary);
-        header.setTextSize(12.5f);
-        header.setTypeface(Fonts.regular(this));
-        header.setPadding(dp(34), dp(24), dp(34), dp(8));
+        header.setTextColor(palette.textSecondary);
+        header.setTextSize(13);
+        header.setTypeface(Fonts.semibold(this));
+        header.setPadding(dp(24), dp(16), dp(24), dp(8));
         if (Build.VERSION.SDK_INT >= 28) header.setAccessibilityHeading(true);
         parent.addView(header);
     }
 
     private LinearLayout card(LinearLayout parent) {
-        LinearLayout card = new LinearLayout(this);
+        return placeCard(parent, new LinearLayout(this));
+    }
+
+    private LinearLayout optionsCard(LinearLayout parent, Page page) {
+        return placeCard(parent, new OptionsCard(page));
+    }
+
+    /** One drawing pass per group. No spacer views, including when a dependent option disappears. */
+    @android.annotation.SuppressLint("ViewConstructor")
+    private final class OptionsCard extends LinearLayout {
+        final Page page;
+        final android.graphics.Paint rule = new android.graphics.Paint();
+        final int start = dp(44), end = dp(16);
+
+        OptionsCard(Page owner) {
+            super(ModSettingsActivity.this);
+            page = owner;
+            rule.setColor(palette.hairline);
+            rule.setStrokeWidth(Math.max(1f, getResources().getDisplayMetrics().density * .65f));
+            setWillNotDraw(false);
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas canvas) {
+            super.onDraw(canvas);
+            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            boolean first = true;
+            for (int i = 0; i < getChildCount(); i++) {
+                View row = getChildAt(i);
+                if (row.getVisibility() != VISIBLE) continue;
+                float y = row.getTop() + rule.getStrokeWidth() / 2f;
+                if (!first) canvas.drawLine(rtl ? end : start, y, getWidth() - (rtl ? start : end), y, rule);
+                first = false;
+            }
+        }
+    }
+
+    private LinearLayout placeCard(LinearLayout parent, LinearLayout card) {
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(palette.card, dp(16)));
+        card.setBackground(rounded(palette.card, dp(9)));
         card.setClipToOutline(true);
-        GradientDrawable line = new GradientDrawable();
-        line.setColor(palette.hairline);
-        line.setSize(0, Math.max(1, dp(0.5f)));
-        card.setDividerDrawable(new android.graphics.drawable.InsetDrawable(line, dp(18), 0, 0, 0));
-        card.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(dp(16), 0, dp(16), 0);
+        int sides = dp(8);
+        params.setMargins(sides, 0, sides, 0);
         parent.addView(card, params);
         return card;
     }
@@ -2683,7 +3905,7 @@ public final class ModSettingsActivity extends Activity {
         return regionPage(S.REGION, Prefs.region(), true, Prefs::setRegion);
     }
 
-    /** The search box on top of a country list. */
+    /** The search box on top of a country or language list. */
     private EditText searchField(Page page) {
         LinearLayout searchBox = new LinearLayout(this);
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
@@ -2711,54 +3933,35 @@ public final class ModSettingsActivity extends Activity {
 
     /** The countries the own filter hides, as saved. */
     private static java.util.Set<String> hiddenCountries() {
-        java.util.Set<String> codes = new java.util.LinkedHashSet<>();
-        for (String code : Prefs.text(Prefs.FILTER_COUNTRIES).split(",")) {
-            if (!code.trim().isEmpty()) codes.add(code.trim().toLowerCase(Locale.ROOT));
-        }
-        return codes;
+        return new java.util.LinkedHashSet<>(FilterRules.countryCodes(Prefs.text(Prefs.FILTER_COUNTRIES)));
     }
 
-    /** Countries to hide: any number can be ticked, so the page stays open; ticked ones come first. */
+    /** Cached for this settings activity only. No indexing at TikTok startup. */
+    private java.util.concurrent.CompletableFuture<List<LocalizedChoice>> countryIndex, languageIndex;
+
+    private View languagesPage() {
+        edits.flush();
+        return choicePicker(S.TRANSLATE_EXCLUDE, false, new java.util.LinkedHashSet<>(
+                CommentTranslatePolicy.exclusions(Prefs.text(Prefs.TRANSLATE_EXCLUDE))), null);
+    }
+
+    private String feedLanguageSummary(String raw) {
+        FeedLanguages selection = FeedLanguages.forSelection(raw, I18n.locale().getLanguage());
+        if (selection.codes.isEmpty()) return I18n.get(S.FEED_LANGUAGE_AUTO);
+        String first = selection.codes.iterator().next();
+        String name = new Locale(first).getDisplayLanguage(I18n.labelLocale());
+        if (name.isEmpty()) name = first;
+        name = name.substring(0, 1).toUpperCase(I18n.labelLocale()) + name.substring(1);
+        return selection.codes.size() == 1 ? name : String.format(locale, I18n.get(S.SPEED_SELECTED), selection.codes.size());
+    }
+
+    private View feedLanguagesPage() {
+        return choicePicker(S.FEED_LANGUAGES, false, new java.util.LinkedHashSet<>(
+                CommentTranslatePolicy.exclusions(Prefs.text(Prefs.FEED_LANGUAGES))), null);
+    }
+
     private View countriesPage() {
-        Page page = new Page(I18n.get(S.FILTER_COUNTRIES), false);
-        EditText search = searchField(page);
-        LinearLayout list = page.card();
-        java.util.Set<String> chosen = hiddenCountries();
-        List<Regions.Region> regions = new ArrayList<>(Regions.sorted(locale));
-        java.util.Collections.sort(regions, (a, b) -> Boolean.compare(chosen.contains(b.iso), chosen.contains(a.iso)));
-        List<View> rows = new ArrayList<>();
-        List<String> names = new ArrayList<>();
-        for (Regions.Region region : regions) {
-            String name = region.name(locale);
-            LinearLayout row = row(list);
-            row.setMinimumHeight(dp(52));
-            texts(row, name, null);
-            ImageView check = new ImageView(this);
-            check.setImageDrawable(new Glyph(Glyph.Kind.CHECK, palette.accent, dp(22)));
-            check.setVisibility(chosen.contains(region.iso) ? View.VISIBLE : View.INVISIBLE);
-            row.addView(check, new LinearLayout.LayoutParams(dp(22), dp(22)));
-            row.setOnClickListener(Safe.click("settings", view -> {
-                boolean on = !chosen.remove(region.iso);
-                if (on) chosen.add(region.iso);
-                check.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
-                Prefs.setText(Prefs.FILTER_COUNTRIES, TextUtils.join(",", chosen));
-            }));
-            String flag = RegionFlag.of(region.iso);
-            if (flag != null) leadingIcon(row, new FlagDot(flag, dp(22)));
-            rows.add(row);
-            names.add(name.toLowerCase(locale) + " " + region.iso + " " + region.name(Locale.ENGLISH).toLowerCase(Locale.ROOT));
-        }
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable s) {
-                String query = s.toString().trim().toLowerCase(locale);
-                for (int index = 0; index < rows.size(); index++) {
-                    rows.get(index).setVisibility(names.get(index).contains(query) ? View.VISIBLE : View.GONE);
-                }
-            }
-        });
-        return page.root;
+        return choicePicker(S.FILTER_COUNTRIES, false, hiddenCountries(), null);
     }
 
     /** The first flags and the number of hidden countries, or "Off". */
@@ -2779,53 +3982,208 @@ public final class ModSettingsActivity extends Activity {
         }
     }
 
-    /** The country list; {@code withOff} adds "Off" on top. */
     private View regionPage(S title, String selected, boolean withOff, java.util.function.Consumer<String> select) {
-        Page page = new Page(I18n.get(title), false);
-        EditText search = searchField(page);
+        return choicePicker(title, withOff, java.util.Collections.singleton(selected), select);
+    }
 
-        LinearLayout list = page.card();
-        List<View> rows = new ArrayList<>();
-        List<String> names = new ArrayList<>();
-        if (withOff) {
-            View off = choice(list, I18n.get(S.REGION_OFF), selected.isEmpty(), () -> select.accept(""));
-            leadingIcon(off, new Glyph(Glyph.Kind.GLOBE, palette.textSecondary, dp(22)));
-            rows.add(off);
-            names.add("");
+    /** Single select closes the page. The filter keeps its selection while searching and scrolling. */
+    private View choicePicker(S title, boolean withOff, java.util.Set<String> chosen,
+            java.util.function.Consumer<String> select) {
+        boolean feed = title == S.FEED_LANGUAGES;
+        boolean languages = feed || title == S.TRANSLATE_EXCLUDE;
+        Page page = new Page(I18n.get(title));
+        EditText search = searchField(page);
+        android.widget.ListView list = new android.widget.ListView(this);
+        list.setSelector(new ColorDrawable(0));
+        list.setDivider(null);
+        list.setVerticalScrollBarEnabled(false);
+        int edge = dp(8);
+        list.setPadding(edge, 0, edge, 0);
+        page.listBelow((View) search.getParent(), list, 12);
+        ChoiceRows adapter = new ChoiceRows(chosen, withOff, languages, feed);
+        list.setAdapter(adapter);
+        if (languages && !feed) {
+            // On return from manual editing, refresh check marks without replacing the search field.
+            page.root.setTag((Runnable) () -> {
+                if (pages.peek() != page.root) return;
+                String raw = Prefs.text(Prefs.TRANSLATE_EXCLUDE);
+                if (raw.equals(adapter.saved)) return;
+                adapter.saved = raw;
+                chosen.clear();
+                chosen.addAll(CommentTranslatePolicy.exclusions(raw));
+                if (adapter.all != null) {
+                    adapter.all = LocalizedChoice.selectedFirst(adapter.source, chosen);
+                    adapter.filter(search.getText().toString());
+                }
+            });
         }
-        int first = rows.size();
-        for (Regions.Region region : Regions.sorted(locale)) {
-            String name = region.name(locale);
-            View row = choice(list, name, region.iso.equals(selected), () -> select.accept(region.iso));
-            String flag = RegionFlag.of(region.iso);
-            if (flag != null) leadingIcon(row, new FlagDot(flag, dp(22)));
-            rows.add(row);
-            names.add(name.toLowerCase(locale) + " " + region.iso + " " + region.name(Locale.ENGLISH).toLowerCase(Locale.ROOT));
-        }
+        list.setOnItemClickListener((parent, view, position, id) -> Safe.run("settings picker", () -> {
+            if (page.root != pages.peek() || !adapter.isEnabled(position)) return;
+            if (feed && position < adapter.offset) {
+                chosen.clear();
+                Prefs.setText(Prefs.FEED_LANGUAGES, "");
+                adapter.notifyDataSetChanged();
+                return;
+            }
+            if (languages && position < adapter.offset) {
+                hideKeyboard(search);
+                push(excludePage(), true);
+                return;
+            }
+            String iso = adapter.iso(position);
+            if (select != null) {
+                select.accept(iso);
+                pop();
+            } else {
+                if (!chosen.remove(iso)) chosen.add(iso);
+                if (feed) {
+                    Prefs.setText(Prefs.FEED_LANGUAGES, TextUtils.join(",", chosen));
+                } else if (languages) {
+                    adapter.saved = CommentTranslatePolicy.withSelection(Prefs.text(Prefs.TRANSLATE_EXCLUDE),
+                            iso, chosen.contains(iso));
+                    Prefs.setText(Prefs.TRANSLATE_EXCLUDE, adapter.saved);
+                } else {
+                    Prefs.setText(Prefs.FILTER_COUNTRIES, TextUtils.join(",", chosen));
+                }
+                adapter.notifyDataSetChanged();
+            }
+        }).run());
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
             @Override public void afterTextChanged(Editable s) {
-                String query = s.toString().trim().toLowerCase(locale);
-                for (int index = 0; index < rows.size(); index++) {
-                    boolean visible = query.isEmpty() ? true : index >= first && names.get(index).contains(query);
-                    rows.get(index).setVisibility(visible ? View.VISIBLE : View.GONE);
-                }
+                adapter.filter(s.toString());
+                list.setSelection(0);
             }
         });
+        Locale language = I18n.labelLocale();
+        if (languages && languageIndex == null) {
+            languageIndex = java.util.concurrent.CompletableFuture.supplyAsync(() -> LocalizedChoice.languages(language));
+        } else if (!languages && countryIndex == null) {
+            countryIndex = java.util.concurrent.CompletableFuture.supplyAsync(() -> Regions.countries(language));
+        }
+        java.util.concurrent.CompletableFuture<List<LocalizedChoice>> index = languages ? languageIndex : countryIndex;
+        index.whenComplete((items, error) -> root.post(Safe.run("picker names", () -> {
+            if (error != null || lowRam) {
+                if (languages && index == languageIndex) languageIndex = null;
+                if (!languages && index == countryIndex) countryIndex = null;
+            }
+            if (isDestroyed() || isFinishing() || !pages.contains(page.root)) return;
+            if (error != null) {
+                RuntimeLog.log("picker names unavailable: " + error.getClass().getSimpleName());
+                adapter.failed = true;
+                adapter.source = java.util.Collections.emptyList();
+            } else {
+                adapter.source = items;
+            }
+            // Partition on entry only. Tapping a check must not move the row under the finger.
+            adapter.all = LocalizedChoice.selectedFirst(adapter.source, chosen);
+            adapter.filter(search.getText().toString());
+        })));
         return page.root;
+    }
+
+    /** Android recycles the visible rows. Filtering never creates a view for every entry. */
+    private final class ChoiceRows extends android.widget.BaseAdapter {
+        private final java.util.Set<String> chosen;
+        private final boolean withOff, languages, feed;
+        private final String appLanguageLabel;
+        private final List<LocalizedChoice> visible = new ArrayList<>();
+        private List<LocalizedChoice> source, all;
+        private String saved;
+        private boolean failed;
+        private int offset;
+
+        ChoiceRows(java.util.Set<String> chosen, boolean withOff, boolean languages, boolean feed) {
+            this.chosen = chosen;
+            this.withOff = withOff;
+            this.languages = languages;
+            this.feed = feed;
+            appLanguageLabel = feed ? I18n.get(S.FEED_LANGUAGE_AUTO) + " · " + feedLanguageSummary("") : null;
+            if (languages) {
+                if (!feed) saved = Prefs.text(Prefs.TRANSLATE_EXCLUDE);
+                offset = 1;
+            }
+        }
+
+        void filter(String query) {
+            offset = (languages || !failed && withOff) && query.trim().isEmpty() ? 1 : 0;
+            if (all != null) LocalizedChoice.filter(all, query, languages, visible);
+            notifyDataSetChanged();
+        }
+
+        @Override public int getCount() {
+            if (all == null) return offset;
+            return failed ? offset + 1 : Math.max(1, offset + visible.size());
+        }
+        @Override public LocalizedChoice getItem(int position) {
+            return position < offset || !isEnabled(position) ? null : visible.get(position - offset);
+        }
+        @Override public long getItemId(int position) { return position; }
+        @Override public boolean areAllItemsEnabled() { return false; }
+        @Override public boolean isEnabled(int position) { return position >= 0 && position < offset + visible.size(); }
+        String iso(int position) { return position < offset ? "" : getItem(position).iso; }
+
+        @Override public View getView(int position, View recycled, android.view.ViewGroup parent) {
+            ChoiceLabel row = recycled == null ? new ChoiceLabel(languages) : (ChoiceLabel) recycled;
+            boolean enabled = isEnabled(position);
+            boolean manual = languages && !feed && position < offset;
+            boolean automatic = feed && position < offset;
+            LocalizedChoice item = getItem(position);
+            S empty = !failed ? S.NOTHING_FOUND : languages ? S.LANGUAGES_FAILED : S.COUNTRIES_FAILED;
+            row.setText(!enabled ? I18n.get(empty) : item != null ? item.label
+                    : automatic ? appLanguageLabel : I18n.get(manual ? S.TRANSLATE_CODES : S.REGION_OFF));
+            row.setTextColor(enabled ? palette.textPrimary : palette.textSecondary);
+            row.setEnabled(enabled);
+            row.setChecked(enabled && !manual && (automatic ? chosen.isEmpty() : chosen.contains(iso(position))));
+            if (!languages && item != null) row.flag.setEmoji(RegionFlag.of(item.iso));
+            row.setCompoundDrawablesRelativeWithIntrinsicBounds(!enabled || languages ? null
+                    : item == null ? row.globe : row.flag, null, manual ? row.next : row.isChecked() ? row.check : null, null);
+            listBackground(row, position == 0, position + 1 == getCount());
+            return row;
+        }
+    }
+
+    private final class ChoiceLabel extends android.widget.CheckedTextView {
+        final FlagDot flag;
+        final Glyph globe, next;
+        final Glyph check = new Glyph(Glyph.Kind.CHECK, palette.accent, dp(22));
+
+        ChoiceLabel(boolean languages) {
+            super(ModSettingsActivity.this, null, 0);
+            flag = languages ? null : new FlagDot("", dp(18));
+            globe = languages ? null : new Glyph(Glyph.Kind.GLOBE, palette.textSecondary, dp(18));
+            next = languages ? new Glyph(Glyph.Kind.CHEVRON, palette.chevron, dp(18)) : null;
+            setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            setTextSize(16);
+            setTypeface(Fonts.semibold(getContext()));
+            setMinHeight(dp(52));
+            setPaddingRelative(dp(16), dp(12), dp(16), dp(12));
+            setCompoundDrawablePadding(dp(10));
+        }
+    }
+
+    private void listBackground(TextView label, boolean first, boolean last) {
+        int shape = (first ? 1 : 0) | (last ? 2 : 0);
+        if (Integer.valueOf(shape).equals(label.getTag())) return;
+        int corner = dp(8);
+        float top = first ? corner : 0, bottom = last ? corner : 0;
+        GradientDrawable fill = rounded(palette.card, 0);
+        fill.setCornerRadii(new float[]{top, top, top, top, bottom, bottom, bottom, bottom});
+        label.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), fill, null));
+        label.setTag(shape);
     }
 
     /** Preset periods plus a custom number of days or hours. */
     private View agePage() {
-        Page page = new Page(I18n.get(S.OLD_AGE), false);
+        Page page = new Page(I18n.get(S.OLD_AGE));
         LinearLayout presets = page.card();
         int days = Prefs.oldVideoDays();
         int hours = Prefs.oldVideoHours();
         boolean custom = true;
         for (int preset : AGE_HOUR_PRESETS) {
             if (preset == hours) custom = false;
-            choice(presets, String.format(locale, I18n.get(S.AGE_HOURS), preset), preset == hours,
+            choice(presets, ageUnit(preset, true), preset == hours,
                     () -> Prefs.setOldVideoHours(preset));
         }
         for (int index = 0; index < AGE_DAYS.length; index++) {
@@ -2879,110 +4237,131 @@ public final class ModSettingsActivity extends Activity {
         });
     }
 
+    private android.icu.text.MeasureFormat ageFormat;
+
+    /** ICU supplies the correct singular, dual and plural forms, including custom values. */
+    private String ageUnit(int value, boolean hours) {
+        if (ageFormat == null) {
+            ageFormat = android.icu.text.MeasureFormat.getInstance(
+                    I18n.labelLocale(), android.icu.text.MeasureFormat.FormatWidth.WIDE);
+        }
+        return ageFormat.formatMeasures(new android.icu.util.Measure(value,
+                hours ? android.icu.util.MeasureUnit.HOUR : android.icu.util.MeasureUnit.DAY));
+    }
+
     private String ageLabel() {
         int hours = Prefs.oldVideoHours();
-        if (hours > 0) return String.format(locale, I18n.get(S.AGE_HOURS), hours);
+        if (hours > 0) return ageUnit(hours, true);
         int days = Prefs.oldVideoDays();
         for (int index = 0; index < AGE_DAYS.length; index++) {
             if (AGE_DAYS[index] == days) return I18n.get(AGE_NAMES[index]);
         }
-        return String.format(locale, I18n.get(S.AGE_DAYS), days);
+        return ageUnit(days, false);
     }
 
-    private String regionLabel() {
-        Regions.Region region = Regions.find(Prefs.region());
-        return region == null ? I18n.get(S.OFF) : region.name(locale);
-    }
-
-    /** The own recommendation country, or a prompt to pick one. */
-    private String feedRegionLabel() {
-        Regions.Region region = Regions.find(Prefs.feedRegion());
-        return region == null ? I18n.get(S.FEED_REGION_PICK) : region.name(locale);
+    /** Keep flags out of the label itself. TalkBack reads a country name, and a long name wraps. */
+    private void updateCountry(TextView value, String iso, S empty) {
+        if (value == null || iso.equals(value.getTag())) return;
+        Regions.Region region = Regions.find(iso);
+        value.setTag(iso);
+        value.setCompoundDrawablePadding(dp(6));
+        value.setMaxLines(3);
+        value.setText(region == null ? I18n.get(empty) : region.name(I18n.labelLocale()));
+        value.setCompoundDrawablesRelative(region == null ? null : new FlagDot(RegionFlag.of(iso), dp(18)),
+                null, null, null);
     }
 
     // ---- rows ------------------------------------------------------------------------------
 
     private View toggle(LinearLayout card, S title, S description, String key) {
         LinearLayout row = row(card);
-        // Titles only; the description opens from the "i" next to the switch.
-        LinearLayout texts = texts(row, I18n.get(title), null);
-        if (description != null) texts.setContentDescription(I18n.get(title) + ". " + I18n.get(description));
-        if (java.util.Arrays.asList(BETA_KEYS).contains(key)) chip(texts, "Beta", false);
-        if (java.util.Arrays.asList(Prefs.RESTART_KEYS).contains(key)) chip(texts, "↻", true);
-        if (description != null) {
-            ImageView info = new ImageView(this);
-            info.setImageDrawable(new Glyph(Glyph.Kind.INFO, palette.textSecondary, dp(20)));
-            info.setPadding(dp(10), dp(10), dp(10), dp(10));
-            info.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null, null));
-            info.setContentDescription(I18n.get(description));
-            info.setOnClickListener(Safe.click("settings", view -> openSheet(infoSheet(I18n.get(title), I18n.get(description)))));
-            row.addView(info, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        row.setTag(title);
+        Page page = card instanceof OptionsCard ? ((OptionsCard) card).page : null;
+        S name = page == null ? title : SettingStyle.title(title);
+        S hint = page == null ? description : SettingStyle.hint(title, description);
+        String full = description == null ? null : I18n.get(description);
+        if (page != null) optionIcon(row, title, hint != null);
+        LinearLayout labels = texts(row, I18n.get(name), full);
+        if (java.util.Arrays.asList(BETA_KEYS).contains(key)) chip(labels, I18n.get(S.BETA_LABEL), false);
+        if (page != null && full != null) {
+            TextView subtitle = (TextView) labels.getChildAt(1);
+            String compact = hint == null ? null : I18n.get(hint);
+            if (!TextUtils.equals(compact, full)) {
+                page.detail(show -> {
+                    subtitle.setText(show ? full : compact);
+                    subtitle.setVisibility(show || compact != null ? View.VISIBLE : View.GONE);
+                    if (compact == null) {
+                        LinearLayout.LayoutParams icon = (LinearLayout.LayoutParams) row.getChildAt(0).getLayoutParams();
+                        icon.gravity = show ? Gravity.TOP : Gravity.CENTER_VERTICAL;
+                        icon.topMargin = show ? dp(1) : 0;
+                    }
+                });
+            }
         }
         Toggle toggle = new Toggle(this, palette);
         toggle.setChecked(Prefs.on(key), false);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
-        params.setMarginStart(dp(12));
+        params.setMarginStart(dp(10));
         row.addView(toggle, params);
-        row.setContentDescription(texts.getContentDescription());
-        texts.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        // The switch reacts the moment the finger lands, not when it lifts.
-        row.setOnTouchListener((view, event) -> {
-            switch (event.getActionMasked()) {
-                case android.view.MotionEvent.ACTION_DOWN:
-                    toggle.press(true);
-                    break;
-                case android.view.MotionEvent.ACTION_UP:
-                case android.view.MotionEvent.ACTION_CANCEL:
-                    toggle.press(false);
-                    break;
-                default:
-                    break;
-            }
-            return false;
-        });
+        String spoken = I18n.get(title);
+        if (full != null) spoken = spokenSentence(spoken, full);
+        if (java.util.Arrays.asList(Prefs.RESTART_KEYS).contains(key)) {
+            spoken = spokenSentence(spoken, I18n.get(S.RESTART_HINT));
+        }
+        row.setContentDescription(spoken);
+        labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        toggle.bind(row);
         row.setOnClickListener(Safe.click("settings", view -> {
             boolean value = !toggle.checked();
             toggle.setChecked(value, true);
-            // The tick lands on the same frame the thumb starts to move.
-            if (Build.VERSION.SDK_INT >= 34) {
-                row.performHapticFeedback(value ? android.view.HapticFeedbackConstants.TOGGLE_ON
-                        : android.view.HapticFeedbackConstants.TOGGLE_OFF);
-            } else {
-                row.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
-            }
             Prefs.set(key, value);
-            row.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED);
         }));
-        row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override
-            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setClassName("android.widget.Switch");
-                info.setCheckable(true);
-                info.setChecked(toggle.checked());
-            }
-        });
         return row;
+    }
+
+    static String spokenSentence(String first, String next) {
+        if (first.isEmpty()) return next;
+        if (next.isEmpty()) return first;
+        char last = first.charAt(first.length() - 1);
+        return first + (".!?…。！？؟".indexOf(last) >= 0 ? " " : ". ") + next;
+    }
+
+    private TextView navigation(LinearLayout card, S title, String value, View.OnClickListener click) {
+        LinearLayout row = row(card);
+        row.setTag(title);
+        boolean styled = card instanceof OptionsCard;
+        if (styled) {
+            if (title == S.FEED_LANGUAGES) row.setPaddingRelative(dp(44), row.getPaddingTop(), row.getPaddingEnd(), row.getPaddingBottom());
+            else optionIcon(row, title, false);
+        }
+        texts(row, I18n.get(styled ? SettingStyle.title(title) : title), null);
+        return navigationEnd(row, value, click);
     }
 
     private TextView navigation(LinearLayout card, String title, String value, View.OnClickListener click) {
         LinearLayout row = row(card);
         texts(row, title, null);
+        return navigationEnd(row, value, click);
+    }
+
+    private TextView navigationEnd(LinearLayout row, String value, View.OnClickListener click) {
         TextView end = new TextView(this);
         end.setTextColor(palette.textSecondary);
-        end.setTextSize(16);
+        end.setTextSize(15);
         end.setTypeface(Fonts.regular(this));
-        end.setSingleLine(true);
+        end.setMaxLines(2);
+        end.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         end.setEllipsize(TextUtils.TruncateAt.END);
-        end.setMaxWidth(dp(180));
+        end.setMaxWidth(Math.min(dp(154), getResources().getDisplayMetrics().widthPixels / 3));
         if (value != null) end.setText(value);
         LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(-2, -2);
-        valueParams.setMarginStart(dp(12));
+        valueParams.setMarginStart(dp(8));
         row.addView(end, valueParams);
         if (click != null) {
             ImageView chevron = new ImageView(this);
-            chevron.setImageDrawable(new Glyph(Glyph.Kind.CHEVRON, palette.chevron, dp(20)));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(20), dp(20));
+            int side = dp(18);
+            chevron.setImageDrawable(new Glyph(Glyph.Kind.CHEVRON, palette.chevron, side));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(side, side);
             params.setMarginStart(dp(4));
             row.addView(chevron, params);
             row.setOnClickListener(Safe.click("settings", click));
@@ -2993,13 +4372,22 @@ public final class ModSettingsActivity extends Activity {
         return end;
     }
 
-    /** A 22dp icon before a row's text, such as a country's round flag. */
-    private void leadingIcon(View row, android.graphics.drawable.Drawable icon) {
-        ImageView view = new ImageView(this);
-        view.setImageDrawable(icon);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(22), dp(22));
-        params.setMarginEnd(dp(14));
-        ((LinearLayout) row).addView(view, 0, params);
+    private void optionIcon(LinearLayout row, S title, boolean alignTitle) {
+        int side = dp(20);
+        String name = SettingStyle.icon(title);
+        ImageView icon = name == null ? null : HostIcons.create(this, name, side, palette.icon);
+        if (icon == null) {
+            icon = new ImageView(this);
+            icon.setImageDrawable(Glyph.category(SettingStyle.fallback(title), palette.icon, side));
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(side, side);
+        params.setMarginEnd(dp(8));
+        if (alignTitle) {
+            params.gravity = Gravity.TOP;
+            params.topMargin = dp(1);
+        }
+        row.addView(icon, 0, params);
     }
 
     private View choice(LinearLayout card, String title, boolean selected, Runnable select) {
@@ -3023,8 +4411,8 @@ public final class ModSettingsActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(54));
-        row.setPadding(dp(18), dp(11), dp(16), dp(11));
+        row.setMinimumHeight(dp(card instanceof OptionsCard ? 56 : 53));
+        row.setPaddingRelative(dp(16), dp(12), dp(16), dp(12));
         row.setClipToPadding(false);
         // The card clips the press wash to its rounded corners.
         row.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null,
@@ -3096,7 +4484,7 @@ public final class ModSettingsActivity extends Activity {
             descriptionView.setText(description);
             descriptionView.setTextColor(palette.textSecondary);
             descriptionView.setTextSize(13.5f);
-            descriptionView.setLineSpacing(0, 1.08f);
+            descriptionView.setLineSpacing(0, 1.02f);
             descriptionView.setTypeface(Fonts.regular(this));
             descriptionView.setPadding(0, dp(2), 0, 0);
             texts.addView(descriptionView);
@@ -3156,6 +4544,7 @@ public final class ModSettingsActivity extends Activity {
         if (show == reserveRestartSpace) return;
         reserveRestartSpace = show;
         restartBar.animate().cancel();
+        for (View page : pages) applyInsets(page);
         if (!show) {
             // Leaves the way it came, faster than it arrived.
             if (animate && motion()) {
@@ -3202,8 +4591,13 @@ public final class ModSettingsActivity extends Activity {
         final LinearLayout content = new LinearLayout(ModSettingsActivity.this);
         private final ScrollView scroll = new ScrollView(ModSettingsActivity.this);
         private final FrameLayout toolbar = new FrameLayout(ModSettingsActivity.this);
+        private final TextView small = new TextView(ModSettingsActivity.this);
+        private Runnable onInsetsChanged;
+        private final List<java.util.function.Consumer<Boolean>> descriptions = new ArrayList<>();
+        private ImageView info;
+        private boolean expanded;
 
-        Page(String title, boolean root) {
+        Page(String title) {
             this.root.setBackgroundColor(palette.background);
             this.root.setClickable(true);
             content.setOrientation(LinearLayout.VERTICAL);
@@ -3213,8 +4607,7 @@ public final class ModSettingsActivity extends Activity {
             scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
             this.root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
 
-            // Clear while the page is at its top, so the hero glow runs under the status bar;
-            // it fills in as content scrolls beneath it, instead of a hard divider line.
+            // The navigation bar fills in as content scrolls underneath it.
             ColorDrawable toolbarFill = new ColorDrawable(palette.background);
             toolbarFill.setAlpha(0);
             toolbar.setBackground(toolbarFill);
@@ -3224,37 +4617,48 @@ public final class ModSettingsActivity extends Activity {
             back.setContentDescription(I18n.get(S.BACK));
             back.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null, null));
             back.setOnClickListener(Safe.click("settings", view -> {
-                if (pages.size() > 1) pop();
+                if (canNavigateBack()) pop();
                 else finish();
             }));
-            FrameLayout.LayoutParams backParams = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START | Gravity.BOTTOM);
+            FrameLayout.LayoutParams backParams = new FrameLayout.LayoutParams(dp(48), dp(48),
+                    Gravity.START | Gravity.CENTER_VERTICAL);
             backParams.setMarginStart(dp(4));
-            backParams.bottomMargin = dp(4);
             toolbar.addView(back, backParams);
-            TextView small = new TextView(ModSettingsActivity.this);
             small.setText(title);
             small.setTextColor(palette.textPrimary);
-            small.setTextSize(18);
+            small.setTextSize(17);
             small.setTypeface(Fonts.bold(ModSettingsActivity.this));
-            small.setSingleLine(true);
+            small.setMaxLines(3);
+            small.setPadding(0, dp(4), 0, dp(4));
             small.setEllipsize(TextUtils.TruncateAt.END);
-            small.setGravity(Gravity.CENTER_VERTICAL);
-            FrameLayout.LayoutParams smallParams = new FrameLayout.LayoutParams(-1, dp(56), Gravity.BOTTOM);
-            smallParams.setMarginStart(dp(60));
-            smallParams.setMarginEnd(dp(16));
+            small.setGravity(Gravity.CENTER);
+            int toolbarHeight = dp(52);
+            small.setMinHeight(toolbarHeight);
+            FrameLayout.LayoutParams smallParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+            smallParams.setMarginStart(dp(52));
+            int endMargin = dp(52);
+            if (title.indexOf(' ') < 0) {
+                // A long word can use the empty side of the toolbar before it has to wrap.
+                int textWidth = (int) Math.ceil(small.getPaint().measureText(title));
+                int spare = getResources().getDisplayMetrics().widthPixels - smallParams.getMarginStart() - textWidth;
+                endMargin = Math.max(dp(16), Math.min(endMargin, spare));
+            }
+            smallParams.setMarginEnd(endMargin);
             toolbar.addView(small, smallParams);
             this.root.addView(toolbar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
             View large = null;
-            if (root) {
+            if (Build.VERSION.SDK_INT >= 28) small.setAccessibilityHeading(true);
+            if (title.equals(I18n.get(S.MOD_SETTINGS))) {
                 TextView heading = new TextView(ModSettingsActivity.this);
                 heading.setText(title);
                 heading.setTextColor(palette.textPrimary);
-                heading.setTextSize(32);
+                heading.setTextSize(28);
                 // Large type reads looser than it is; a slightly negative tracking tightens it.
-                heading.setLetterSpacing(-0.025f);
                 heading.setTypeface(Fonts.bold(ModSettingsActivity.this));
-                heading.setPadding(dp(24), dp(8), dp(24), dp(14));
+                int titleSide = dp(24);
+                heading.setPadding(titleSide, dp(8), titleSide, dp(14));
+                if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
                 content.addView(heading);
                 large = heading;
                 small.setAlpha(0f);
@@ -3267,17 +4671,117 @@ public final class ModSettingsActivity extends Activity {
                 small.setAlpha(fade);
             });
             this.root.setTag(R_ID_CONTENT, content);
+            // A translated heading or a larger system font may need two or three lines.
+            // Remeasure only when the title's actual height changes, never on every scroll.
+            small.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (Math.max(toolbarHeight, b - t) != Math.max(toolbarHeight, ob - ot)) applyInsets(this.root);
+            });
             this.root.setTag(R_ID_INSETS, (Insettable) (top, bottom) -> {
                 toolbar.setPadding(0, top, 0, 0);
-                toolbar.getLayoutParams().height = top + dp(56);
-                toolbar.requestLayout();
-                scroll.setPadding(0, top + dp(56), 0, bottom + dp(96));
+                int height = Math.max(toolbarHeight, small.getHeight());
+                int extra = title.equals(I18n.get(S.MOD_SETTINGS)) ? 0 : dp(8);
+                int footer = !reserveRestartSpace ? dp(24) : dp(96);
+                scroll.setPadding(0, top + height + extra, 0, bottom + footer);
+                if (onInsetsChanged != null) onInsetsChanged.run();
             });
+        }
+
+        void detail(java.util.function.Consumer<Boolean> binding) {
+            if (info == null) {
+                info = new ImageView(ModSettingsActivity.this);
+                info.setScaleType(ImageView.ScaleType.CENTER);
+                info.setFocusable(true);
+                info.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null, null));
+                info.setOnClickListener(Safe.click("setting details", v -> toggleDetails()));
+                FrameLayout.LayoutParams action = new FrameLayout.LayoutParams(dp(48), dp(48),
+                        Gravity.END | Gravity.CENTER_VERTICAL);
+                action.setMarginEnd(dp(4));
+                // The long-word exception is only safe on pages without a trailing action.
+                ((FrameLayout.LayoutParams) small.getLayoutParams()).setMarginEnd(dp(52));
+                CharSequence title = small.getText();
+                if (TextUtils.indexOf(title, ' ') < 0) {
+                    float room = getResources().getDisplayMetrics().widthPixels - dp(104) - 2;
+                    float measured = small.getPaint().measureText(title.toString());
+                    // Avoid an orphan letter next to the info button. At larger font scales
+                    // keep the user's size and let the toolbar grow instead of truncating it.
+                    if (measured > room && room >= measured * .90f) {
+                        small.setTextSize(TypedValue.COMPLEX_UNIT_PX, small.getTextSize() * room / measured);
+                    }
+                }
+                toolbar.addView(info, action);
+                paintInfo();
+            }
+            descriptions.add(binding);
+            binding.accept(expanded);
+        }
+
+        private void paintInfo() {
+            info.setContentDescription(I18n.get(expanded ? S.HIDE_HINTS : S.SHOW_HINTS));
+            info.setSelected(expanded);
+            info.setImageDrawable(new Glyph(expanded ? Glyph.Kind.INFO_FILLED : Glyph.Kind.INFO,
+                    palette.textPrimary, dp(23)));
+        }
+
+        void showInfo(boolean show) {
+            if (info != null) info.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+
+        /** Keep the first visible setting in place when the preceding hints change height. */
+        private void toggleDetails() {
+            if (pages.peek() != root || sheet != null) return;
+            int y = scroll.getScrollY();
+            View anchor = null;
+            for (int i = 0; y > 0 && i < content.getChildCount() && anchor == null; i++) {
+                View group = content.getChildAt(i);
+                if (!(group instanceof OptionsCard) || group.getBottom() <= y) continue;
+                OptionsCard rows = (OptionsCard) group;
+                for (int n = 0; n < rows.getChildCount(); n++) {
+                    View row = rows.getChildAt(n);
+                    if (row.getVisibility() == View.VISIBLE && group.getTop() + row.getBottom() > y) {
+                        anchor = row;
+                        break;
+                    }
+                }
+            }
+            if (anchor != null) {
+                View first = anchor;
+                View parent = (View) first.getParent();
+                int offset = Math.max(0, y - parent.getTop() - first.getTop());
+                content.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                    @Override public void onLayoutChange(View view, int l, int t, int r, int b,
+                            int oldL, int oldT, int oldR, int oldB) {
+                        view.removeOnLayoutChangeListener(this);
+                        if (pages.peek() == root && first.isShown()) scroll.scrollTo(0,
+                                parent.getTop() + first.getTop() + Math.min(offset, first.getHeight() / 2));
+                    }
+                });
+            }
+            expanded = !expanded;
+            paintInfo();
+            for (java.util.function.Consumer<Boolean> binding : descriptions) binding.accept(expanded);
+        }
+
+        /** Keep the search box fixed while the adapter manages its own scrolling and keyboard insets. */
+        void listBelow(View header, android.widget.ListView list, int gap) {
+            root.addView(list, 1, new FrameLayout.LayoutParams(-1, -1));
+            onInsetsChanged = () -> {
+                FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) list.getLayoutParams();
+                int top = scroll.getPaddingTop() + header.getBottom() + dp(gap);
+                int bottom = scroll.getPaddingBottom();
+                if (params.topMargin == top && params.bottomMargin == bottom) return;
+                params.topMargin = top;
+                params.bottomMargin = bottom;
+                list.setLayoutParams(params);
+            };
+            header.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> onInsetsChanged.run());
+            if (header.isLaidOut()) onInsetsChanged.run();
         }
 
         void section(String title) { header(content, title); }
 
         LinearLayout card() { return ModSettingsActivity.this.card(content); }
+
+        LinearLayout options() { return optionsCard(content, this); }
 
         void footer(String text) {
             TextView footer = new TextView(ModSettingsActivity.this);
@@ -3288,15 +4792,5 @@ public final class ModSettingsActivity extends Activity {
             footer.setPadding(dp(24), dp(8), dp(24), 0);
             content.addView(footer);
         }
-    }
-
-    /** Builds the intent that opens this screen from inside TikTok. */
-    static Intent intent(Context host, boolean dark) {
-        Intent intent = new Intent();
-        intent.setClassName(host.getPackageName(), SettingsEntry.HOST_ACTIVITY);
-        intent.putExtra(EXTRA, true);
-        intent.putExtra(EXTRA_DARK, dark);
-        if (!(host instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        return intent;
     }
 }

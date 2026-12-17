@@ -3,20 +3,23 @@ package com.golda.patchertiktok;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Cached reflective access; feed filtering touches every item, so lookups must not repeat. */
 final class Reflect {
     private static final Object MISSING = new Object();
-    private static final Map<String, Object> METHODS = new ConcurrentHashMap<>();
-    private static final Map<String, Object> FIELDS = new ConcurrentHashMap<>();
+    private static final Object[] NO_ARGUMENTS = {};
+    // Cache by the actual class, including its loader. The hot path needs no concatenated keys.
+    private static final Map<Class<?>, Map<String, Object>> METHODS = new ConcurrentHashMap<>();
+    private static final Map<Class<?>, Map<String, Object>> FIELDS = new ConcurrentHashMap<>();
 
     private Reflect() { }
 
     static Method method(Class<?> type, String name) {
-        String key = type.getName() + '#' + name;
-        Object cached = METHODS.get(key);
+        Map<String, Object> members = METHODS.computeIfAbsent(type, ignored -> new ConcurrentHashMap<>(4));
+        Object cached = members.get(name);
         if (cached == null) {
             cached = MISSING;
             for (Class<?> current = type; current != null && cached == MISSING; current = current.getSuperclass()) {
@@ -26,7 +29,7 @@ final class Reflect {
                     cached = method;
                 } catch (Throwable ignored) { }
             }
-            METHODS.put(key, cached);
+            members.put(name, cached);
         }
         return cached == MISSING ? null : (Method) cached;
     }
@@ -64,18 +67,18 @@ final class Reflect {
             skipped(type, -1, error);
             return new Field[0];
         }
-        java.util.ArrayList<Field> usable = new java.util.ArrayList<>(all.length);
+        int kept = 0;
         Throwable first = null;
         for (Field field : all) {
             try {
                 field.getType();
-                usable.add(field);
+                all[kept++] = field;
             } catch (Throwable error) {
                 if (first == null) first = error;
             }
         }
-        if (first != null) skipped(type, all.length - usable.size(), first);
-        return first == null ? all : usable.toArray(new Field[0]);
+        if (first != null) skipped(type, all.length - kept, first);
+        return first == null ? all : Arrays.copyOf(all, kept);
     }
 
     /** Declared constructors whose parameters load; see {@link #methods}. */
@@ -87,34 +90,34 @@ final class Reflect {
             skipped(type, -1, error);
             return new Constructor<?>[0];
         }
-        java.util.ArrayList<Constructor<?>> usable = new java.util.ArrayList<>(all.length);
+        int kept = 0;
         Throwable first = null;
         for (Constructor<?> constructor : all) {
             try {
                 constructor.getParameterTypes();
-                usable.add(constructor);
+                all[kept++] = constructor;
             } catch (Throwable error) {
                 if (first == null) first = error;
             }
         }
-        if (first != null) skipped(type, all.length - usable.size(), first);
-        return first == null ? all : usable.toArray(new Constructor<?>[0]);
+        if (first != null) skipped(type, all.length - kept, first);
+        return first == null ? all : Arrays.copyOf(all, kept);
     }
 
     private static Method[] usable(Class<?> type, Method[] all) {
-        java.util.ArrayList<Method> usable = new java.util.ArrayList<>(all.length);
+        int kept = 0;
         Throwable first = null;
         for (Method method : all) {
             try {
                 method.getParameterTypes();
                 method.getReturnType();
-                usable.add(method);
+                all[kept++] = method;
             } catch (Throwable error) {
                 if (first == null) first = error;
             }
         }
-        if (first != null) skipped(type, all.length - usable.size(), first);
-        return first == null ? all : usable.toArray(new Method[0]);
+        if (first != null) skipped(type, all.length - kept, first);
+        return first == null ? all : Arrays.copyOf(all, kept);
     }
 
     /** Classes already noted in the log; a class is scanned many times, the line is written once. */
@@ -131,8 +134,8 @@ final class Reflect {
     }
 
     static Field field(Class<?> type, String name) {
-        String key = type.getName() + '.' + name;
-        Object cached = FIELDS.get(key);
+        Map<String, Object> members = FIELDS.computeIfAbsent(type, ignored -> new ConcurrentHashMap<>(4));
+        Object cached = members.get(name);
         if (cached == null) {
             cached = MISSING;
             for (Class<?> current = type; current != null && cached == MISSING; current = current.getSuperclass()) {
@@ -142,7 +145,7 @@ final class Reflect {
                     cached = field;
                 } catch (Throwable ignored) { }
             }
-            FIELDS.put(key, cached);
+            members.put(name, cached);
         }
         return cached == MISSING ? null : (Field) cached;
     }
@@ -152,7 +155,7 @@ final class Reflect {
         Method method = method(target.getClass(), name);
         if (method == null) return null;
         try {
-            return method.invoke(target);
+            return method.invoke(target, NO_ARGUMENTS);
         } catch (Throwable ignored) {
             return null;
         }

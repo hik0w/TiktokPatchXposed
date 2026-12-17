@@ -3,15 +3,7 @@ package com.golda.patchertiktok;
 import android.app.Application;
 import android.content.res.Resources;
 
-import java.util.ArrayList;
-import java.util.Collections;
-
-
-/**
- * Keeps the content language on the user's language while the region spoof is active,
- * so a German SIM does not switch recommendations to German videos. TikTok's own app
- * language wins over the system language when the user picked one in TikTok.
- */
+/** TikTok 48.2.4 uses both a comma-separated content preference and a list of language codes. */
 final class Recommendation {
     private static volatile Application app;
 
@@ -25,11 +17,17 @@ final class Recommendation {
         return language.isEmpty() ? "en" : language;
     }
 
+    static FeedLanguages preference(String appLanguage) {
+        String choices = Prefs.on(Prefs.FILTER_LANGUAGE) ? Prefs.text(Prefs.FEED_LANGUAGES) : "";
+        return FeedLanguages.forSelection(choices, appLanguage);
+    }
+
     static void install(Application context, ClassLoader loader) {
         app = context;
         Hooks.Replace language = new Hooks.Replace() {
             @Override protected Object replace(Hooks.Call param) {
-                return language();
+                FeedLanguages selected = preference(language());
+                return selected.csv.isEmpty() ? language() : selected.csv;
             }
         };
         Class<?> service = Hooks.findClass(
@@ -39,7 +37,7 @@ final class Recommendation {
                 Hooks.findAndHook(service, "getContentLanguage", language);
                 Hooks.findAndHook(service, "getLanguage", new Hooks.Replace() {
                     @Override protected Object replace(Hooks.Call param) {
-                        return new ArrayList<>(Collections.singletonList(language()));
+                        return preference(language()).requestList();
                     }
                 });
             } catch (Throwable error) {

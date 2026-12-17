@@ -40,7 +40,7 @@ final class FontSwap {
     }
 
     static void install(Context context, ClassLoader loader) {
-        if (!Prefs.on(Prefs.FONT) || Build.VERSION.SDK_INT < 26) return;
+        if (!Prefs.on(Prefs.FONT)) return;
         base = load(context);
         if (base == null) {
             RuntimeLog.log("font: nothing to load");

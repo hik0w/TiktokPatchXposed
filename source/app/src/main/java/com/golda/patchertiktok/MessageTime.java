@@ -134,13 +134,22 @@ final class MessageTime {
     /** Rows bind on the main thread only, so one formatter per clock style is reused. */
     private static java.text.SimpleDateFormat clock24;
     private static java.text.SimpleDateFormat clock12;
+    private static java.util.Locale clockLocale;
+    private static java.util.TimeZone clockZone;
 
     private static java.text.SimpleDateFormat format(boolean twentyFour) {
+        java.util.Locale locale = I18n.locale();
+        java.util.TimeZone zone = java.util.TimeZone.getDefault();
+        if (!locale.equals(clockLocale) || !zone.equals(clockZone)) {
+            clockLocale = locale;
+            clockZone = zone;
+            clock24 = clock12 = null;
+        }
         if (twentyFour) {
-            if (clock24 == null) clock24 = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault());
+            if (clock24 == null) clock24 = new java.text.SimpleDateFormat("HH:mm", locale);
             return clock24;
         }
-        if (clock12 == null) clock12 = new java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault());
+        if (clock12 == null) clock12 = new java.text.SimpleDateFormat("h:mm a", locale);
         return clock12;
     }
 

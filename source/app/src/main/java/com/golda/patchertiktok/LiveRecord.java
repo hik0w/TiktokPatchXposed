@@ -30,8 +30,6 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -63,8 +61,6 @@ final class LiveRecord {
     private static final String TAG = "tiktokpatchxposed.liveRecord";
     /** A stream read longer ago than this belongs to a LIVE that is no longer on screen. */
     private static final long FRESH_MS = 15 * 60_000L;
-    private static final long MAX_BYTES = 4L << 30;
-    private static final long MAX_MS = 6 * 3600_000L;
     /** Recording stops when less than this is free; the MP4 copy needs as much room again. */
     private static final long MIN_FREE = 1L << 30;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -465,7 +461,8 @@ final class LiveRecord {
         }
         MAIN.post(Safe.run("LIVE record finished", () -> {
             refresh();
-            toast(app, saved ? String.format(Locale.ROOT, I18n.get(I18n.S.LIVE_REC_SAVED), done.path)
+            I18n.S message = done.interrupted ? I18n.S.LIVE_REC_PARTIAL : I18n.S.LIVE_REC_SAVED;
+            toast(app, saved ? String.format(Locale.ROOT, I18n.get(message), done.path)
                     : I18n.get(I18n.S.LIVE_REC_FAILED));
         }));
     }
@@ -490,6 +487,7 @@ final class LiveRecord {
         final int height;
         final String[] host;
         volatile String path = "";
+        volatile boolean interrupted;
         final long startedAt = SystemClock.elapsedRealtime();
         volatile long stoppedAt;
         private volatile boolean stopping;
@@ -517,7 +515,7 @@ final class LiveRecord {
         @Override public void run() {
             ContentResolver resolver = app.getContentResolver();
             Uri row = null;
-            long total = 0;
+            LiveStreamCopy copy = new LiveStreamCopy();
             boolean saved = false;
             long now = System.currentTimeMillis();
             String time = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(new Date(now));
@@ -529,29 +527,12 @@ final class LiveRecord {
                 if (stopping) throw new IOException("stopped before start");
                 row = MediaDownload.pending(resolver, target, name(info, time, now, "flv"), "video/x-flv");
                 if (row == null) throw new IOException("MediaStore insert failed");
-                try (InputStream input = connection.getInputStream(); OutputStream output = resolver.openOutputStream(row, "w")) {
-                    if (output == null) throw new IOException("MediaStore stream unavailable");
-                    byte[] buffer = new byte[64 * 1024];
-                    try {
-                        for (int read; !stopping && (read = input.read(buffer)) >= 0;) {
-                            if (total == 0 && !flv(buffer, read)) throw new IOException("not an FLV stream");
-                            output.write(buffer, 0, read);
-                            total += read;
-                            if (total > MAX_BYTES || SystemClock.elapsedRealtime() - startedAt > MAX_MS) break;
-                            // Checked every ~16 MB: a full phone would stop TikTok and the gallery from working.
-                            if ((total & 0xFFFFFF) < read && lowOnSpace()) {
-                                RuntimeLog.log("LIVE record: stopped, little free space");
-                                break;
-                            }
-                        }
-                    } catch (IOException error) {
-                        // Stopping disconnects the stream under the read; what was copied is kept.
-                        if (!stopping || total == 0) throw error;
-                    }
-                }
+                LiveStreamCopy.End end = copy.transfer(connection::getInputStream, resolver.openOutputStream(row, "w"),
+                        () -> stopping, () -> SystemClock.elapsedRealtime() - startedAt, Recorder::lowOnSpace);
                 if (stoppedAt == 0) stoppedAt = SystemClock.elapsedRealtime();
                 disconnect();
-                if (total < 64 * 1024) throw new IOException("stream ended at once");
+                interrupted = end == LiveStreamCopy.End.NETWORK;
+                RuntimeLog.log("LIVE record: source ended " + end + " after " + copy.bytes() + " bytes");
                 Uri mp4 = mp4(resolver, row, target, name(info, time, now, "mp4"));
                 if (mp4 != null) {
                     try { resolver.delete(row, null, null); } catch (RuntimeException ignored) { }
@@ -561,13 +542,13 @@ final class LiveRecord {
                 publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
                 saved = resolver.update(row, publish, null, null) == 1;
             } catch (Throwable error) {
-                RuntimeLog.log("LIVE record failed after " + total + " bytes: " + error);
+                RuntimeLog.log("LIVE record failed after " + copy.bytes() + " bytes: " + error);
             } finally {
                 if (row != null && !saved) {
                     try { resolver.delete(row, null, null); } catch (RuntimeException ignored) { }
                 }
                 disconnect();
-                RuntimeLog.log("LIVE record: " + (saved ? "saved " : "dropped ") + total + " bytes");
+                RuntimeLog.log("LIVE record: " + (saved ? "saved " : "dropped ") + copy.bytes() + " bytes");
                 finished(this, app, saved);
             }
         }
@@ -617,10 +598,6 @@ final class LiveRecord {
             } catch (Throwable error) {
                 return false;
             }
-        }
-
-        private static boolean flv(byte[] head, int length) {
-            return length >= 3 && head[0] == 'F' && head[1] == 'L' && head[2] == 'V';
         }
 
         private static HttpURLConnection open(String address) throws IOException {

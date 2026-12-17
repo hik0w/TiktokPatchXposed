@@ -13,6 +13,22 @@ import java.util.Random;
 import java.util.Set;
 
 public class SeenIdsTest {
+    @Test(expected = IllegalArgumentException.class)
+    public void rejectsEmptyCapacity() { new SeenIds(0); }
+
+    @Test(timeout = 1000)
+    public void singleSlotEvictsAndCanBeReused() {
+        SeenIds ids = new SeenIds(1);
+        assertTrue(ids.add(1));
+        assertFalse(ids.contains(2));
+        assertTrue(ids.add(2));
+        assertFalse(ids.contains(1));
+        assertArrayEquals(new long[]{2}, ids.toArray());
+        ids.clear();
+        assertFalse(ids.contains(2));
+        assertTrue(ids.add(3));
+    }
+
     @Test
     public void keepsTheNewestIdsAndForgetsTheOldest() {
         SeenIds ids = new SeenIds(3);

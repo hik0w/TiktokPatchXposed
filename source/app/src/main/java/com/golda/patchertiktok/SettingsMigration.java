@@ -31,6 +31,11 @@ final class SettingsMigration {
                 edit.putBoolean(key, previous);
             }
         }
+        // Preserve the opt-in from Preview. Never infer a preferred language from a SIM country.
+        if (!prefs.contains(Prefs.FILTER_LANGUAGE) && prefs.contains(Prefs.HIDE_SPOOF_REGION)) {
+            if (edit == null) edit = prefs.edit();
+            edit.putBoolean(Prefs.FILTER_LANGUAGE, legacySwitch(prefs, Prefs.HIDE_SPOOF_REGION));
+        }
         if (!prefs.contains(Prefs.DOUBLE_TAP_ACTION) && prefs.contains(Prefs.NO_DOUBLE_TAP_LIKE)) {
             if (edit == null) edit = prefs.edit();
             edit.putString(Prefs.DOUBLE_TAP_ACTION, action(legacySwitch(prefs, Prefs.NO_DOUBLE_TAP_LIKE)));
@@ -57,36 +62,19 @@ final class SettingsMigration {
         }
     }
 
-    /** Accept the original document format and keep the import all-or-nothing. */
-    static JSONObject backup(String text) {
-        if (text == null || text.length() > (1 << 20) || text.indexOf('\0') >= 0) return null;
-        try {
-            String trimmed = text.trim();
-            if (trimmed.startsWith("\uFEFF")) trimmed = trimmed.substring(1);
-            org.json.JSONTokener tokens = new org.json.JSONTokener(trimmed);
-            Object value = tokens.nextValue();
-            if (!(value instanceof JSONObject) || tokens.nextClean() != 0) return null;
-            JSONObject input = (JSONObject) value;
-            if (!"TiktokPatchXposed".equals(input.opt("module"))) return null;
-            if (input.has("version") && !Integer.valueOf(1).equals(input.opt("version"))) return null;
-            // Before 4.4.3 the story switch also controlled highlights.
-            if (input.has(Prefs.GHOST_STORIES) && !input.has(Prefs.GHOST_HIGHLIGHTS)) {
-                input.put(Prefs.GHOST_HIGHLIGHTS, input.opt(Prefs.GHOST_STORIES));
-            }
-            return expand(input) ? input : null;
-        } catch (JSONException | StackOverflowError malformed) {
-            return null;
-        }
-    }
-
-    /** Expand old switches before applying a backup. Keep explicitly supplied new values. */
-    private static boolean expand(JSONObject input) throws JSONException {
+    /** Expand before comparing with the live export. A partial backup touches only keys it names. */
+    static boolean expand(JSONObject input) throws JSONException {
         if (input.has(Prefs.EXTRA_FEATURES)) {
             Object value = input.remove(Prefs.EXTRA_FEATURES);
             if (!(value instanceof Boolean)) return false;
             for (String key : Prefs.EXTRA_GROUPS) {
                 if (!input.has(key)) input.put(key, value);
             }
+        }
+        if (input.has(Prefs.HIDE_SPOOF_REGION)) {
+            Object old = input.remove(Prefs.HIDE_SPOOF_REGION);
+            if (!(old instanceof Boolean)) return false;
+            if (!input.has(Prefs.FILTER_LANGUAGE)) input.put(Prefs.FILTER_LANGUAGE, old);
         }
         if (input.has(Prefs.NO_DOUBLE_TAP_LIKE)) {
             Object disabled = input.remove(Prefs.NO_DOUBLE_TAP_LIKE);

@@ -10,6 +10,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,37 +61,80 @@ final class RepostCleaner {
 
     private RepostCleaner() { }
 
-    /** All reposts of the account. A page that fails fails the whole list, so nothing is guessed. */
-    static List<Repost> list(Context context) throws Exception {
+    interface PageSource { Object load(long offset) throws Exception; }
+    interface Account { String current() throws Exception; }
+
+    static final class AccountChanged extends IOException {
+        AccountChanged() { super("account changed"); }
+    }
+
+    /** Confirmation is valid only for the account and exact items that were counted. */
+    static final class Batch {
+        private final String owner;
+        final List<Repost> items;
+
+        private Batch(String owner, List<Repost> items) {
+            this.owner = owner;
+            this.items = Collections.unmodifiableList(items);
+        }
+
+        void checkOwner(Account account) throws Exception { requireOwner(owner, account); }
+    }
+
+    private static String owner(ClassLoader loader) throws Exception {
+        Object current = Reflect.call(StreakApi.service(loader, USER_SERVICE), "getCurrentUserID");
+        return current instanceof String ? (String) current : null;
+    }
+
+    private static void requireOwner(String expected, Account account) throws Exception {
+        if (expected == null || expected.trim().isEmpty() || "0".equals(expected)
+                || !expected.equals(account.current())) throw new AccountChanged();
+    }
+
+    static Batch list(Context context, BooleanSupplier wanted, IntConsumer progress) throws Exception {
         ClassLoader loader = context.getClassLoader();
-        Object id = Reflect.call(StreakApi.service(loader, USER_SERVICE), "getCurrentUserID");
-        if (!(id instanceof String) || ((String) id).isEmpty()) throw new IOException("no account");
+        String id = owner(loader);
         Object service = Class.forName(UPVOTE_SERVICE, true, loader).getConstructor().newInstance();
         Method page = pageMethod(service.getClass());
-        int carrier = itemCarrier(loader);
+        return collect(id, () -> owner(loader), itemCarrier(loader),
+                offset -> await(page.invoke(service, id, offset, PAGE, null)), wanted, progress, PAGE_PAUSE_MS);
+    }
+
+    static Batch collect(String owner, Account account, int carrier, PageSource source,
+                         BooleanSupplier wanted, IntConsumer progress, long pause) throws Exception {
         Map<String, Repost> found = new LinkedHashMap<>();
         int barren = 0;
         for (int number = 0; number < MAX_PAGES; number++) {
-            Object answer = await(page.invoke(service, id, (long) number * PAGE, PAGE, null));
+            if (!wanted.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            requireOwner(owner, account);
+            Object answer = source.load((long) number * PAGE);
+            if (!wanted.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            requireOwner(owner, account);
+            check(answer);
             Object posts = Reflect.get(answer, "repostList");
+            Object more = Reflect.get(answer, "hasMore");
+            if (!(posts instanceof List) || !(more instanceof Boolean)) throw new IOException("incomplete page");
             int before = found.size();
-            if (posts instanceof List) {
-                for (Object post : (List<?>) posts) {
-                    Repost repost = repost(post, carrier);
-                    if (repost != null) found.put(repost.item, repost);
-                }
+            for (Object post : (List<?>) posts) {
+                Repost repost = repost(post, carrier);
+                if (repost == null) throw new IOException("invalid item");
+                found.put(repost.item, repost);
             }
+            if (found.size() != before) progress.accept(found.size());
+            if (!((Boolean) more)) return new Batch(owner, new ArrayList<>(found.values()));
             barren = found.size() == before ? barren + 1 : 0;
-            // The server can keep saying there is more while it sends nothing new.
-            if (!Reflect.getBoolean(answer, "hasMore") || barren >= BARREN_PAGES) break;
-            Thread.sleep(PAGE_PAUSE_MS);
+            if (barren >= BARREN_PAGES || number + 1 == MAX_PAGES) break;
+            if (!wanted.getAsBoolean()) throw new InterruptedException();
+            if (pause > 0) Thread.sleep(pause);
         }
-        RuntimeLog.log("repost cleaner: " + found.size() + " reposts");
-        return new ArrayList<>(found.values());
+        // Never allow "remove all" to operate on an incomplete or stalled response.
+        throw new IOException("incomplete list");
     }
 
-    /** Takes the reposts back; returns how many went. Stops after a few refusals in a row. */
-    static int remove(Context context, List<Repost> reposts, Progress progress) throws Exception {
+    /** Stops at a change of account, cancellation, or repeated refusals. */
+    static int remove(Context context, Batch batch, Progress progress) throws Exception {
+        Account account = () -> owner(context.getClassLoader());
+        batch.checkOwner(account);
         Class<?> type = Class.forName(UPVOTE_API, true, context.getClassLoader());
         Object api = single(type);
         Method delete = null;
@@ -97,19 +143,21 @@ final class RepostCleaner {
         }
         if (api == null || delete == null) throw new IOException("delete call not found");
         int done = 0, failures = 0;
-        for (Repost repost : reposts) {
-            if (!progress.wanted()) break;
+        for (Repost repost : batch.items) {
+            if (!progress.wanted() || Thread.currentThread().isInterrupted()) break;
+            batch.checkOwner(account);
+            if (!progress.wanted() || Thread.currentThread().isInterrupted()) break;
             try {
                 check(await(delete.invoke(api, repost.item, repost.carrier, null, null)));
                 failures = 0;
                 progress.removed(++done);
             } catch (IOException | InvocationTargetException error) {
-                RuntimeLog.log("repost cleaner: one refused, " + error);
+                RuntimeLog.log("repost cleaner: request refused");
                 if (++failures >= MAX_FAILURES) break;
             }
-            Thread.sleep(PAUSE_MS);
+            if (progress.wanted() && repost != batch.items.get(batch.items.size() - 1)) Thread.sleep(PAUSE_MS);
         }
-        RuntimeLog.log("repost cleaner: removed " + done + " of " + reposts.size());
+        RuntimeLog.log("repost cleaner: removed " + done + " of " + batch.items.size());
         return done;
     }
 
@@ -138,7 +186,11 @@ final class RepostCleaner {
     /** Each listed post is the reposted video; the server finds the repost by the video and the type. */
     private static Repost repost(Object post, int carrier) {
         Object item = Reflect.call(post, "getAid");
-        return item instanceof String && !((String) item).isEmpty() ? new Repost((String) item, carrier) : null;
+        if (!(item instanceof String)) return null;
+        String id = (String) item;
+        if (id.isEmpty() || id.length() > 20 || id.charAt(0) == '0') return null;
+        for (int i = 0; i < id.length(); i++) if (id.charAt(i) < '0' || id.charAt(i) > '9') return null;
+        return new Repost(id, carrier);
     }
 
     /** CarrierType.ITEM's number: what TikTok sends for a repost of a video. */
@@ -151,10 +203,14 @@ final class RepostCleaner {
         throw new IOException("carrier type not found");
     }
 
-    /** TikTok's answers carry status_code; 0 or nothing to read means it was done. */
+    /** A missing response cannot be counted as a successful operation. */
     private static void check(Object answer) throws IOException {
+        if (answer == null) throw new IOException("missing response");
         Object code = Reflect.get(answer, "status_code");
-        if (code instanceof Number && ((Number) code).intValue() != 0) throw new IOException("status " + code);
+        if (code == null) code = Reflect.get(answer, "statusCode");
+        if (code != null && (!(code instanceof Number) || ((Number) code).longValue() != 0)) {
+            throw new IOException("request refused");
+        }
     }
 
     /** Subscribes to a stream or a single and waits for its first value. */
@@ -188,7 +244,7 @@ final class RepostCleaner {
         subscribe.setAccessible(true);
         subscribe.invoke(source, proxy);
         if (!answered.await(ANSWER_MS, TimeUnit.MILLISECONDS)) throw new IOException("no answer in time");
-        if (failure[0] != null) throw new IOException(failure[0].toString());
+        if (failure[0] != null) throw new IOException("request failed", failure[0]);
         return value[0];
     }
 

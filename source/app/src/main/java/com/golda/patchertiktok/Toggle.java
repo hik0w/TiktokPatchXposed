@@ -4,176 +4,224 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PathMeasure;
 import android.graphics.RectF;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
 
 /**
- * The module's switch:
- * <ul>
- *   <li>the thumb widens as soon as the finger is down, so the press is felt before the flip;</li>
- *   <li>it travels with a strong ease-out and no bounce: a tap carries no momentum to overshoot;</li>
- *   <li>the check mark is drawn along its stroke as the color arrives.</li>
- * </ul>
- * Every change starts from the current position, so a second tap reverses it mid-way.
- * The owning row handles clicks and calls {@link #press}.
+ * The row owns the setting, accessibility focus and click action. Only a gesture starting on
+ * the visible switch can drag its thumb. A vertical gesture belongs to the scrolling list.
  */
 @android.annotation.SuppressLint("ViewConstructor")
 final class Toggle extends View {
-    /** Strong ease-out, cubic-bezier(0.23, 1, 0.32, 1). */
     private static final Interpolator EASE = new PathInterpolator(0.23f, 1f, 0.32f, 1f);
-
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
-    private final Path check = new Path();
-    private final Path drawn = new Path();
-    private final PathMeasure measure = new PathMeasure();
     private final Palette palette;
-    private ValueAnimator animator;
-    private ValueAnimator pressAnimator;
-    private boolean checked;
-    /** Position of the thumb: 0 off, 1 on; overshoots slightly while springing. */
-    private float progress;
-    /** Color and check mark, eased without overshoot. */
-    private float tint;
-    /** How far the thumb has widened under the finger. */
-    private float pressed;
+    private final int slop;
+    private View action;
+    private ValueAnimator animator, pressure;
+    private boolean checked, tracking, dragging;
+    private float progress, pressed, startX, startY, startPosition;
 
     Toggle(Context context, Palette palette) {
         super(context);
         this.palette = palette;
-        mark.setStyle(Paint.Style.STROKE);
-        mark.setStrokeCap(Paint.Cap.ROUND);
-        mark.setStrokeJoin(Paint.Join.ROUND);
+        slop = ViewConfiguration.get(context).getScaledTouchSlop();
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        setFocusable(false);
+    }
+
+    /** The target is the entire row, or just the switch button if the title opens an editor. */
+    void bind(View target) {
+        action = target;
+        target.setFocusable(true);
+        target.setAccessibilityDelegate(new AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.Switch.class.getName());
+                info.setCheckable(true);
+                info.setChecked(checked);
+            }
+        });
     }
 
     boolean checked() { return checked; }
 
     void setChecked(boolean value, boolean animate) {
-        if (animator != null) animator.cancel();
+        boolean changed = value != checked;
         checked = value;
-        float target = value ? 1f : 0f;
-        if (!animate || !isAttachedToWindow() || !ValueAnimator.areAnimatorsEnabled()) {
-            progress = target;
-            tint = target;
+        if (!animate) {
+            clearTouch();
+            settle();
+            return;
+        }
+        if (changed && action != null && isAttachedToWindow()) {
+            int feedback = android.os.Build.VERSION.SDK_INT >= 34
+                    ? (value ? HapticFeedbackConstants.TOGGLE_ON : HapticFeedbackConstants.TOGGLE_OFF)
+                    : HapticFeedbackConstants.CLOCK_TICK;
+            action.performHapticFeedback(feedback);
+        }
+        moveToState();
+    }
+
+    private boolean motion() {
+        return isAttachedToWindow() && ModSettingsActivity.motion();
+    }
+
+    private void moveToState() {
+        if (animator != null) animator.cancel();
+        float end = checked ? 1f : 0f;
+        if (progress == end || !motion()) {
+            progress = end;
             invalidate();
             return;
         }
-        // Starts from where the thumb is now, so a quick second tap reverses it mid-way.
-        float startProgress = progress;
-        float startTint = tint;
-        animator = ValueAnimator.ofFloat(0f, 1f);
-        animator.setDuration(220);
+        // A second tap changes direction at the current position, including mid-drag.
+        animator = ValueAnimator.ofFloat(progress, end);
+        animator.setDuration(100 + Math.round(85 * Math.abs(end - progress)));
         animator.setInterpolator(EASE);
-        animator.addUpdateListener(animation -> {
-            float t = (float) animation.getAnimatedValue();
-            progress = startProgress + (target - startProgress) * t;
-            tint = startTint + (target - startTint) * t;
+        animator.addUpdateListener(a -> {
+            progress = (float) a.getAnimatedValue();
             invalidate();
         });
         animator.start();
-        press(false);
     }
 
-    /** The finger went down on (true) or left (false) the row. */
-    void press(boolean down) {
-        if (pressAnimator != null) pressAnimator.cancel();
-        if (!ValueAnimator.areAnimatorsEnabled()) return;
-        pressAnimator = ValueAnimator.ofFloat(pressed, down ? 1f : 0f);
-        pressAnimator.setDuration(down ? 120 : 200);
-        pressAnimator.setInterpolator(EASE);
-        pressAnimator.addUpdateListener(animation -> {
-            pressed = (float) animation.getAnimatedValue();
+    private void press(boolean down) {
+        if (pressure != null) pressure.cancel();
+        float end = down ? 1f : 0f;
+        if (!motion()) {
+            pressed = 0f;
             invalidate();
-        });
-        pressAnimator.start();
-    }
-
-    @Override
-    protected void onMeasure(int widthSpec, int heightSpec) {
-        float density = getResources().getDisplayMetrics().density;
-        if (palette.mono) setMeasuredDimension(Math.round(44 * density), Math.round(26 * density));
-        else setMeasuredDimension(Math.round(52 * density), Math.round(32 * density));
-    }
-
-    /**
-     * Monochrome: a flat pill in the text color with a thumb cut out of the page color when on,
-     * a dim pill with a grey thumb when off. No shadow, no mark: the fill says it.
-     */
-    private void drawMono(Canvas canvas, float width, float height) {
-        paint.setColor(blend(palette.trackOff, palette.trackOn, tint));
-        rect.set(0, 0, width, height);
-        canvas.drawRoundRect(rect, height / 2f, height / 2f, paint);
-        float inset = height * 0.14f;
-        float radius = height / 2f - inset;
-        float travel = width - 2 * (inset + radius);
-        float center = inset + radius + travel * progress;
-        float widen = radius * 0.3f * pressed;
-        float left = center - radius - (checked ? widen : 0f);
-        float right = center + radius + (checked ? 0f : widen);
-        int onThumb = palette.trackOn == palette.textPrimary ? palette.background : 0xFFFFFFFF;
-        paint.setColor(blend(palette.thumb, onThumb, tint));
-        rect.set(left, height / 2f - radius, right, height / 2f + radius);
-        canvas.drawRoundRect(rect, radius, radius, paint);
-    }
-
-    @Override
-    protected void onDraw(Canvas canvas) {
-        float width = getWidth();
-        float height = getHeight();
-        if (palette.mono) {
-            drawMono(canvas, width, height);
             return;
         }
-        paint.setColor(blend(palette.trackOff, palette.trackOn, tint));
+        if (pressed == end) return;
+        pressure = ValueAnimator.ofFloat(pressed, end);
+        pressure.setDuration(down ? 85 : 130);
+        pressure.setInterpolator(EASE);
+        pressure.addUpdateListener(a -> {
+            pressed = (float) a.getAnimatedValue();
+            invalidate();
+        });
+        pressure.start();
+    }
+
+    @Override public boolean performClick() {
+        if (action == null) return super.performClick();
+        return action.isEnabled() && action.isShown() && action.performClick();
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (action == null) return super.onTouchEvent(event);
+        int type = event.getActionMasked();
+        if (type == MotionEvent.ACTION_DOWN) {
+            if (!isEnabled() || !action.isEnabled() || !action.isShown()) return false;
+            tracking = true;
+            dragging = false;
+            startX = event.getX();
+            startY = event.getY();
+            startPosition = checked ? 1f : 0f;
+            press(true);
+            return true;
+        }
+        if (!tracking) return false;
+        if (type == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
+                || !isEnabled() || !action.isEnabled() || !action.isShown()) {
+            cancelGesture();
+            return true;
+        }
+        float dx = event.getX() - startX;
+        float dy = event.getY() - startY;
+        if (!dragging && Math.max(Math.abs(dx), Math.abs(dy)) > slop) {
+            if (Math.abs(dy) >= Math.abs(dx)) {
+                cancelGesture();
+                return true;
+            }
+            dragging = true;
+            if (animator != null) animator.cancel();
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        }
+        if (dragging) {
+            float direction = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? -1f : 1f;
+            float travel = Math.max(1, getWidth() - getHeight());
+            progress = Math.max(0f, Math.min(1f, startPosition + direction * dx / travel));
+            invalidate();
+        }
+        if (type == MotionEvent.ACTION_UP) {
+            boolean flip = !dragging || (progress >= 0.5f) != checked;
+            boolean before = checked;
+            clearTouch();
+            press(false);
+            if (flip) performClick();
+            // The owner can reject a stale A/B row without accepting the new value.
+            if (before == checked) moveToState();
+        }
+        return true;
+    }
+
+    private void clearTouch() {
+        if (dragging && getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+        tracking = dragging = false;
+    }
+
+    private void cancelGesture() {
+        clearTouch();
+        press(false);
+        moveToState();
+    }
+
+    private void settle() {
+        if (animator != null) animator.cancel();
+        if (pressure != null) pressure.cancel();
+        animator = pressure = null;
+        pressed = 0f;
+        progress = checked ? 1f : 0f;
+        invalidate();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        clearTouch();
+        settle();
+        super.onDetachedFromWindow();
+    }
+
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        float density = getResources().getDisplayMetrics().density;
+        setMeasuredDimension(resolveSize(Math.round(48 * density), widthSpec),
+                resolveSize(Math.round(27.25f * density), heightSpec));
+    }
+
+    @Override protected void onDraw(Canvas canvas) {
+        float width = getWidth(), height = getHeight();
+        float r = height / 2f;
+        paint.setColor(blend(palette.trackOff, palette.trackOn, progress));
         rect.set(0, 0, width, height);
-        canvas.drawRoundRect(rect, height / 2f, height / 2f, paint);
-
-        float inset = height * 0.125f;
-        float radius = height / 2f - inset;
-        float travel = width - 2 * (inset + radius);
-        float center = inset + radius + travel * progress;
-        // Widened under the finger, towards the side it is about to travel to.
-        float widen = radius * 0.3f * pressed;
-        float left = center - radius - (checked ? widen : 0f);
-        float right = center + radius + (checked ? 0f : widen);
-        left = Math.max(inset * 0.6f, left);
-        right = Math.min(width - inset * 0.6f, right);
-        paint.setColor(blend(palette.dark ? 0xFFC9D3E3 : 0xFFFFFFFF, palette.thumb, tint));
-        paint.setShadowLayer(inset * 0.9f, 0, inset / 3f, 0x40000000);
-        rect.set(left, height / 2f - radius, right, height / 2f + radius);
+        canvas.drawRoundRect(rect, r, r, paint);
+        float at = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? 1f - progress : progress;
+        float radius = height * (0.405f + pressed * 0.012f);
+        float center = r + (width - height) * at;
+        // A gentle stretch toward the middle during a press, without crossing the track edge.
+        float stretch = Math.min(height * 0.088f, Math.max(0f, width - height)) * pressed;
+        float left = center - radius - stretch * at;
+        float right = center + radius + stretch * (1f - at);
+        rect.set(left, r - radius, right, r + radius);
+        paint.setColor(0x16000000);
+        canvas.drawRoundRect(left, rect.top + height * 0.025f, right, rect.bottom + height * 0.025f,
+                radius, radius, paint);
+        paint.setColor(palette.thumb);
         canvas.drawRoundRect(rect, radius, radius, paint);
-        paint.clearShadowLayer();
-
-        // The check mark is drawn along its stroke as the color arrives.
-        float shown = Math.max(0f, (tint - 0.4f) / 0.6f);
-        if (shown <= 0f) return;
-        float size = radius * 0.9f;
-        float cx = (left + right) / 2f;
-        float cy = height / 2f;
-        check.reset();
-        check.moveTo(cx - size * 0.48f, cy + size * 0.02f);
-        check.lineTo(cx - size * 0.12f, cy + size * 0.36f);
-        check.lineTo(cx + size * 0.5f, cy - size * 0.32f);
-        measure.setPath(check, false);
-        drawn.reset();
-        measure.getSegment(0, measure.getLength() * shown, drawn, true);
-        mark.setColor(palette.trackOn);
-        mark.setStrokeWidth(radius * 0.24f);
-        canvas.drawPath(drawn, mark);
     }
 
     private static int blend(int from, int to, float amount) {
-        amount = Math.max(0f, Math.min(1f, amount));
-        int a = (int) (((from >>> 24) & 255) + (((to >>> 24) & 255) - ((from >>> 24) & 255)) * amount);
-        int r = (int) (((from >> 16) & 255) + (((to >> 16) & 255) - ((from >> 16) & 255)) * amount);
-        int g = (int) (((from >> 8) & 255) + (((to >> 8) & 255) - ((from >> 8) & 255)) * amount);
-        int b = (int) ((from & 255) + ((to & 255) - (from & 255)) * amount);
-        return (a << 24) | (r << 16) | (g << 8) | b;
+        return android.graphics.Color.argb(255,
+                Math.round(((from >> 16) & 255) * (1 - amount) + ((to >> 16) & 255) * amount),
+                Math.round(((from >> 8) & 255) * (1 - amount) + ((to >> 8) & 255) * amount),
+                Math.round((from & 255) * (1 - amount) + (to & 255) * amount));
     }
 }

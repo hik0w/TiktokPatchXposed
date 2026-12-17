@@ -7,6 +7,7 @@ package com.golda.patchertiktok;
  */
 final class Palette {
     final boolean dark;
+    final boolean hostSettings;
     /** The settings screen's monochrome look: flat toggles without shadow or check mark. */
     final boolean mono;
     final int background;
@@ -16,6 +17,7 @@ final class Palette {
     final int textPrimary;
     final int textSecondary;
     final int textTertiary;
+    final int icon;
     final int chevron;
     final int field;
     final int accent;
@@ -34,6 +36,7 @@ final class Palette {
 
     private Palette(boolean dark) {
         this.dark = dark;
+        hostSettings = false;
         mono = false;
         if (dark) {
             background = 0xFF000000;
@@ -59,6 +62,7 @@ final class Palette {
             field = 0xFFF1F1F2;
             trackOff = 0xFFE0E0E0;
         }
+        icon = textTertiary;
         accent = 0xFFFE2C55;
         trackOn = 0xFF20D5EC;
         thumb = 0xFFFFFFFF;
@@ -76,6 +80,7 @@ final class Palette {
      */
     private Palette(boolean dark, boolean amoled, int accent) {
         this.dark = dark;
+        hostSettings = false;
         mono = true;
         if (dark) {
             background = amoled ? 0xFF000000 : 0xFF0A0A0B;
@@ -104,12 +109,43 @@ final class Palette {
             thumb = 0xFFFFFFFF;
             hairline = 0x14000000;
         }
+        icon = textTertiary;
         deep = field;
         frost = textSecondary;
         warm = textPrimary;
         onWarm = background;
         this.accent = accent != 0 ? accent : textPrimary;
         trackOn = this.accent;
+    }
+
+    /** Colors measured on TikTok's Playback and Settings pages. Leave code inside host panels alone. */
+    private Palette(boolean dark, boolean amoled, int accent, boolean hostSettings) {
+        this.dark = dark;
+        this.hostSettings = hostSettings;
+        mono = false;
+        background = dark ? (amoled ? 0xFF000000 : 0xFF0B0B0B) : 0xFFF5F5F5;
+        statusBar = background;
+        card = dark ? (amoled ? 0xFF151515 : 0xFF181818) : 0xFFFFFFFF;
+        pressed = dark ? 0xFF2C2C2C : 0xFFEDEDED;
+        textPrimary = dark ? 0xFFFAFAFA : 0xFF161823;
+        textSecondary = dark ? 0xFFACACAC : 0xFF646670;
+        textTertiary = dark ? 0xFF989898 : 0xFF696B73;
+        icon = dark ? 0xFF818181 : 0xFF85878E;
+        chevron = dark ? 0xFF797B7D : 0xFF92949A;
+        field = dark ? (amoled ? 0xFF202020 : 0xFF242424) : 0xFFE9E9EB;
+        this.accent = accent == 0 ? 0xFFFE2C55 : accent;
+        trackOn = 0xFF20D5EC;
+        trackOff = dark ? 0xFF414141 : 0xFFD8D8DA;
+        thumb = 0xFFFFFFFF;
+        hairline = dark ? 0x13FFFFFF : 0x12161823;
+        deep = field;
+        frost = textSecondary;
+        warm = textPrimary;
+        onWarm = background;
+    }
+
+    static Palette preview(boolean dark, boolean amoled, int accent) {
+        return new Palette(dark, amoled, accent, true);
     }
 
     private static final Palette DARK = new Palette(true);

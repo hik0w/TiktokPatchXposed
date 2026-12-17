@@ -120,9 +120,9 @@ final class ExactCounts {
         return found;
     }
 
-    /** The count with the phone language's digit grouping. */
+    /** Use the host app's grouping, even when TikTok and Android use different languages. */
     static String full(long value) {
-        Locale locale = Locale.getDefault();
+        Locale locale = I18n.locale();
         NumberFormat[] cache = FORMAT.get();
         if (cache[0] == null || !locale.equals(FORMAT_LOCALE.get()[0])) {
             cache[0] = NumberFormat.getIntegerInstance(locale);

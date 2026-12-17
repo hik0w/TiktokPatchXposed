@@ -15,6 +15,7 @@ final class FeedFilter {
     private static final int FRIEND_CARD_TYPE = 4004;
     private static final int FRIEND_CARD_SERVER_TYPE = 49;
     private static final String FRIEND_CARD_TAG = "friend_recommend_card";
+    private static final String[] POST_FIELDS = {"aweme", "mAweme", "item"};
     private static final String[] SUGGESTION_METHODS = {
             "getRelationTextKey", "getRecType", "getFriendTypeStr", "getLabelInfo", "getTabText", "getText", "getKey"};
     private static final String[] SUGGESTION_FIELDS = {
@@ -38,6 +39,7 @@ final class FeedFilter {
         Class<?> feed = Hooks.findClass("com.ss.android.ugc.aweme.feed.model.FeedItemList", loader);
         if (feed != null) hookFeedItemList(feed);
         hookFeedSource(loader);
+        hookRecommendationResults(loader);
         for (String[] getter : LIST_GETTERS) {
             Class<?> type = Hooks.findClass(getter[0], loader);
             if (type == null) continue;
@@ -55,9 +57,11 @@ final class FeedFilter {
         Hooks.hookAll(feed, "setItems", new Hooks.Hook() {
             @Override protected void before(Hooks.Call param) {
                 if (param.args.length == 0 || !(param.args[0] instanceof List<?>)) return;
-                List<?> filtered = filter((List<?>) param.args[0], recommended(param.thisObject), true);
+                Object revision = Prefs.revision();
+                boolean forYou = recommended(param.thisObject);
+                List<?> filtered = filter((List<?>) param.args[0], forYou, true);
                 param.args[0] = filtered;
-                remember(param.thisObject, filtered);
+                remember(param.thisObject, filtered, forYou, revision);
             }
         });
         Hooks.hookAll(feed, "getItems", new Hooks.Hook() {
@@ -65,15 +69,17 @@ final class FeedFilter {
                 if (!(param.getResult() instanceof List<?>)) return;
                 List<?> items = (List<?>) param.getResult();
                 Object cached = Hooks.getExtra(param.thisObject, SNAPSHOT);
-                if (cached instanceof Snapshot && ((Snapshot) cached).matches(items)) return;
-                List<?> filtered = filter(items, recommended(param.thisObject));
+                Object revision = Prefs.revision();
+                boolean forYou = recommended(param.thisObject);
+                if (cached instanceof Snapshot && ((Snapshot) cached).matches(items, forYou, revision)) return;
+                List<?> filtered = filter(items, forYou);
                 if (filtered != items) {
                     try {
                         Hooks.setField(param.thisObject, "items", filtered);
                     } catch (Throwable ignored) { }
                     param.setResult(filtered);
                 }
-                remember(param.thisObject, filtered);
+                remember(param.thisObject, filtered, forYou, revision);
             }
         });
         Hooks.hookAll(feed, "setPreloadAds", new Hooks.Hook() {
@@ -134,16 +140,17 @@ final class FeedFilter {
                 Hooks.setExtra(list, RECOMMENDED, Boolean.TRUE);
                 Object items = Reflect.get(list, "items");
                 if (!(items instanceof List<?>)) return;
+                Object revision = Prefs.revision();
                 List<?> filtered = filter((List<?>) items, true, true);
                 if (filtered != items) {
                     try {
                         Hooks.setField(list, "items", filtered);
                     } catch (Throwable ignored) { }
                 }
-                remember(list, filtered);
+                remember(list, filtered, true, revision);
             }
         }) == 0) {
-            RuntimeLog.log("feed filter: For You source not found, age and own filters apply nowhere");
+            RuntimeLog.log("feed filter: For You source not found, only panel filtering is available");
         }
     }
 
@@ -151,20 +158,36 @@ final class FeedFilter {
         return Hooks.getExtra(list, RECOMMENDED) != null;
     }
 
-    private static void remember(Object owner, List<?> items) {
-        Hooks.setExtra(owner, SNAPSHOT, new Snapshot(items));
+    private static void remember(Object owner, List<?> items, boolean forYou, Object settings) {
+        Hooks.setExtra(owner, SNAPSHOT, new Snapshot(items, forYou, settings));
     }
 
-    private static final class Snapshot {
+    /** TikTok can replace a post in-place without changing the list or its size. Check identity,
+     * never model equality (a host equals() may compare IDs only). No reflective reads on a hit. */
+    static final class Snapshot {
         private final List<?> items;
-        private final int size;
+        private final Object[] entries;
+        private final boolean forYou;
+        private final Object settings;
 
-        Snapshot(List<?> items) {
+        Snapshot(List<?> items, boolean forYou, Object settings) {
             this.items = items;
-            this.size = items.size();
+            this.entries = items.toArray();
+            this.forYou = forYou;
+            this.settings = settings;
         }
 
-        boolean matches(List<?> current) { return items == current && size == current.size(); }
+        boolean matches(List<?> current, boolean recommended, Object revision) {
+            if (items != current || forYou != recommended || settings != revision
+                    || entries.length != current.size()) return false;
+            if (current instanceof java.util.RandomAccess) {
+                for (int i = 0; i < entries.length; i++) if (entries[i] != current.get(i)) return false;
+            } else {
+                int i = 0;
+                for (Object value : current) if (entries[i++] != value) return false;
+            }
+            return true;
+        }
     }
 
     static List<?> filter(List<?> items) { return filter(items, false, false); }
@@ -184,34 +207,48 @@ final class FeedFilter {
         boolean suggested = Prefs.on(Prefs.ACQUAINTANCES);
         boolean promo = Prefs.on(Prefs.PROMO);
         boolean ai = Prefs.on(Prefs.AI_CONTENT);
+        boolean photos = recommended && Prefs.on(Prefs.HIDE_PHOTOS);
         FilterRules rules = recommended && Prefs.on(Prefs.CUSTOM_FILTER) ? Prefs.rules() : FilterRules.NONE;
         // Publication time is in seconds.
         long cutoff = recommended && Prefs.on(Prefs.OLD_VIDEOS)
                 ? System.currentTimeMillis() / 1000 - Prefs.oldVideoSeconds() : 0;
         boolean seen = recommended && incoming && Prefs.on(Prefs.HIDE_SEEN);
-        if (!ads && !live && !suggested && !promo && !ai && rules.isEmpty() && cutoff == 0 && !seen) return items;
+        FeedLanguages languages = recommended ? FeedLanguages.active() : null;
+        boolean custom = !rules.isEmpty();
+        boolean personal = ai || photos || custom || languages != null || cutoff > 0 || seen;
+        if (!ads && !live && !suggested && !promo && !personal) return items;
         ArrayList<Object> filtered = null;
         Object fallback = null;
         long fallbackTime = -1;
         for (int index = 0; index < items.size(); index++) {
             Object item = items.get(index);
             Object aweme = unwrap(item);
-            boolean remove = (ads && (isAd(item) || isAd(aweme)))
-                    || (live && (isLive(item) || isLive(aweme)))
+            boolean wrapped = item != aweme;
+            boolean remove = (ads && (isAd(item) || (wrapped && isAd(aweme))))
+                    || (live && (isLive(item) || (wrapped && isLive(aweme))))
                     || (suggested && isSuggestedAcquaintance(aweme))
                     || (promo && ContentFilter.isPromo(aweme));
-            if (!remove) {
-                // The user's own choices; a page they empty completely keeps its newest video.
-                long created = createTime(aweme);
+            if (!remove && languages != null && languages.match(aweme) == FeedLanguages.Match.OTHER) remove = true;
+            ContentFilter.Match match = !remove && custom
+                    ? ContentFilter.match(aweme, rules) : ContentFilter.Match.KEEP;
+            if (match == ContentFilter.Match.BLOCK_COUNTRY) remove = true;
+            if (!remove && personal) {
+                // Only a soft rejection is eligible for the empty-page fallback.
+                long created = cutoff > 0 ? createTime(aweme) : 0;
                 boolean chosen = (ai && ContentFilter.isAi(aweme))
+                        || (photos && isPhotoPost(aweme))
                         || (cutoff > 0 && created > 0 && created < cutoff)
-                        || ContentFilter.hiddenByRules(aweme, rules)
+                        || match == ContentFilter.Match.HIDE
                         || (seen && SeenVideos.seen(aweme));
                 if (chosen) {
                     remove = true;
-                    if (created > fallbackTime) {
-                        fallbackTime = created;
-                        fallback = item;
+                    // A kept item makes a fallback unnecessary for the rest of the page.
+                    if (filtered == null ? index == 0 : filtered.isEmpty()) {
+                        if (cutoff <= 0) created = createTime(aweme);
+                        if (created > fallbackTime) {
+                            fallbackTime = created;
+                            fallback = item;
+                        }
                     }
                 }
             }
@@ -224,9 +261,20 @@ final class FeedFilter {
                 filtered.add(item);
             }
         }
-        // A page with nothing left can stall loading; keep its newest video instead.
+        // Keep the newest soft rejection to avoid stalls. Never reinsert a language or country rejection.
         if (filtered != null && filtered.isEmpty() && fallback != null) filtered.add(fallback);
         return filtered != null ? filtered : items;
+    }
+
+    /** A cover alone can belong to a video. Only a populated photo-mode list identifies a post. */
+    static boolean isPhotoPost(Object aweme) {
+        Object info = Reflect.call(aweme, "getPhotoModeImageInfo");
+        if (info == null) return false;
+        Object images = Reflect.call(info, "getImageList");
+        if (!(images instanceof List<?>) || ((List<?>) images).isEmpty()) {
+            images = Reflect.call(info, "getPhotoModeImageList");
+        }
+        return images instanceof List<?> && !((List<?>) images).isEmpty();
     }
 
     private static long createTime(Object aweme) {
@@ -237,7 +285,7 @@ final class FeedFilter {
 
     private static Object unwrap(Object item) {
         if (item == null) return null;
-        for (String name : new String[]{"aweme", "mAweme", "item"}) {
+        for (String name : POST_FIELDS) {
             Object value = Reflect.get(item, name);
             if (value != null) return value;
         }
@@ -324,6 +372,70 @@ final class FeedFilter {
     }
 
     private static final String PANEL = "com.ss.android.ugc.aweme.feed.panel.BaseListFragmentPanel";
+    private static final String RECOMMEND_PANEL = "com.ss.android.ugc.aweme.feed.panel.RecommendFeedFragmentPanel";
+
+    static boolean forYouPanel(Object panel) {
+        Object event = Reflect.call(panel, "getEventType");
+        if (event != null && !"".equals(event)) return "homepage_hot".equals(event);
+        return panel != null && RECOMMEND_PANEL.equals(panel.getClass().getName());
+    }
+
+    static List<?> filterInsertion(List<?> items, Object panel) {
+        return filter(items, forYouPanel(panel), false);
+    }
+
+    /** Cached pages bypass the feed service. TikTok 48 hands refresh/load-more results to the
+     * recommendation panel as (List, boolean), and has its own (int, List) insertion override.
+     * Keep the host's hasMore and refresh callbacks intact even for an empty result. */
+    private static void hookRecommendationResults(ClassLoader loader) {
+        Class<?> panel = Hooks.findClass(RECOMMEND_PANEL, loader);
+        if (panel == null) return;
+        int hooked = 0;
+        for (Method method : Reflect.methods(panel)) {
+            if (method.getReturnType() != void.class || java.lang.reflect.Modifier.isStatic(method.getModifiers())) continue;
+            Class<?>[] p = method.getParameterTypes();
+            if (p.length != 2) continue;
+            boolean insert = p[0] == int.class && p[1] == List.class;
+            if (!insert && !(p[0] == List.class && p[1] == boolean.class)) continue;
+            if (Hooks.tryHook(method, new Hooks.Hook() {
+                @Override protected void before(Hooks.Call call) {
+                    int index = insert ? 1 : 0;
+                    if (!(call.args[index] instanceof List<?>)) return;
+                    List<?> items = (List<?>) call.args[index];
+                    List<?> result = insert ? filterInsertion(items, call.thisObject)
+                            : filterPanelPreferences(items, call.thisObject);
+                    if (result == items) return;
+                    if (insert && result.isEmpty()) call.setResult(null);
+                    else call.args[index] = result;
+                }
+            })) hooked++;
+        }
+        RuntimeLog.log("For You result hooks: " + hooked);
+    }
+
+    /** Check the post again on delivery. The host can populate a cached model after getItems().
+     * Only strict rules run here, so the current item is never dropped as already watched. */
+    static List<?> filterPanelPreferences(List<?> items, Object panel) {
+        if (items == null || items.isEmpty()) return items;
+        FilterRules rules = Prefs.on(Prefs.CUSTOM_FILTER) ? Prefs.rules() : FilterRules.NONE;
+        FeedLanguages languages = FeedLanguages.active();
+        if ((languages == null && !rules.hasCountries()) || !forYouPanel(panel)) return items;
+        ArrayList<Object> kept = null;
+        for (int i = 0; i < items.size(); i++) {
+            Object item = items.get(i);
+            Object post = unwrap(item);
+            if ((languages != null && languages.match(post) == FeedLanguages.Match.OTHER)
+                    || (rules.hasCountries() && PostRegion.blocked(post, PostRegion.author(post), rules))) {
+                if (kept == null) {
+                    kept = new ArrayList<>(items.size());
+                    for (int j = 0; j < i; j++) kept.add(items.get(j));
+                }
+            } else if (kept != null) {
+                kept.add(item);
+            }
+        }
+        return kept == null ? items : kept;
+    }
 
     /**
      * TikTok also puts videos, LIVE rooms and cards into a feed that is already loaded, past
@@ -347,7 +459,7 @@ final class FeedFilter {
                             field.setAccessible(true);
                             Object value = field.get(payload);
                             if (!(value instanceof List<?>) || ((List<?>) value).isEmpty()) continue;
-                            List<?> filtered = filter((List<?>) value);
+                            List<?> filtered = filterInsertion((List<?>) value, param.thisObject);
                             if (filtered == value) continue;
                             if (filtered.isEmpty()) {
                                 param.setResult(null);
@@ -367,7 +479,7 @@ final class FeedFilter {
                 Hooks.hook(method, new Hooks.Hook() {
                     @Override protected void before(Hooks.Call param) {
                         if (!(param.args[1] instanceof List<?>)) return;
-                        List<?> filtered = filter((List<?>) param.args[1]);
+                        List<?> filtered = filterInsertion((List<?>) param.args[1], param.thisObject);
                         if (filtered == param.args[1]) return;
                         if (filtered.isEmpty()) param.setResult(null);
                         else param.args[1] = filtered;
@@ -392,8 +504,10 @@ final class FeedFilter {
         if (isFriendCard(aweme)) return true;
         Object relation = Reflect.call(aweme, "getRelationRecommendInfo");
         if (relation == null) relation = Reflect.get(aweme, "relationRecommendInfo");
-        boolean familiar = Reflect.callBoolean(aweme, "isFamiliar") || Reflect.getBoolean(aweme, "isFamiliar");
-        if (relation != null && FeedSuggestionClassifier.shouldRemove(familiar, true, hasMarker(relation))) return true;
+        if (relation != null) {
+            boolean familiar = Reflect.callBoolean(aweme, "isFamiliar") || Reflect.getBoolean(aweme, "isFamiliar");
+            if (FeedSuggestionClassifier.shouldRemove(familiar, true, hasMarker(relation))) return true;
+        }
         Object label = Reflect.call(aweme, "getRelationLabel");
         if (label == null) label = Reflect.get(aweme, "relationLabel");
         if (hasMarker(label)) return true;

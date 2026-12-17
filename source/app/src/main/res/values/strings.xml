@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">TiktokPatchXposed</string>
-    <string name="module_description">No ads, downloads in any quality, auto-scroll everywhere, hide elements, accent color and AMOLED theme, comment translation, region and invisible mode. Settings: TikTok → Settings and privacy.</string>
+    <string name="module_description">Customize your feed, playback and downloads. Open TikTok → Profile → ☰ → Mod settings.</string>
 </resources>

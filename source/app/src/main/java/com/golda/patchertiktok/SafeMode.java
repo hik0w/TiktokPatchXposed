@@ -31,13 +31,29 @@ final class SafeMode {
     static void enter(String packageName) {
         File cache = new File("/data/user/" + Process.myUid() / 100_000 + "/" + packageName + "/cache");
         if (!cache.isDirectory()) cache = new File("/data/data/" + packageName + "/cache");
-        file = new File(cache, FILE);
-        long now = System.currentTimeMillis();
+        enter(new File(cache, FILE), System.currentTimeMillis());
+    }
+
+    static int recentLaunches(String saved, long now) {
+        if (saved == null || saved.length() > 64) return 0;
+        String[] parts = saved.trim().split(" ");
+        if (parts.length != 2) return 0;
+        try {
+            long previous = Long.parseLong(parts[1]);
+            int count = Integer.parseInt(parts[0]);
+            return previous > 0 && previous <= now && now - previous < WINDOW_MS
+                    && count >= 0 && count <= SHORT_LAUNCHES ? count : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    static void enter(File record, long now) {
+        file = record;
         int count = 0;
         try {
-            if (file.isFile()) {
-                String[] saved = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).trim().split(" ");
-                if (saved.length == 2 && now - Long.parseLong(saved[1]) < WINDOW_MS) count = Integer.parseInt(saved[0]);
+            if (record.isFile() && record.length() <= 64) {
+                count = recentLaunches(new String(Files.readAllBytes(record.toPath()), StandardCharsets.UTF_8), now);
             }
         } catch (Throwable ignored) {
             // A broken file counts as no short launches.
@@ -50,6 +66,11 @@ final class SafeMode {
     /** Called once the app has started: a launch that survives a while is not a short one. */
     static void started() {
         new Handler(Looper.getMainLooper()).postDelayed(Safe.run("safe mode", () -> save(0, System.currentTimeMillis())), STABLE_MS);
+    }
+
+    /** A settings restart has a known cause. It breaks a run of unexpected short exits. */
+    static void plannedRestart() {
+        save(0, System.currentTimeMillis());
     }
 
     private static void save(int count, long time) {

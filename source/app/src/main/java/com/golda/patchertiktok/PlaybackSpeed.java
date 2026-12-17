@@ -5,7 +5,6 @@ import android.content.SharedPreferences;
 import android.view.View;
 import android.view.ViewGroup;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -48,12 +47,11 @@ final class PlaybackSpeed {
         speeds = customSpeeds == null ? "" : customSpeeds;
         remember = keepSpeed;
         // Also accepts a choice written by the settings screen directly to the shared file.
-        SharedPreferences prefs = preferences(null);
+        SharedPreferences prefs = preferences;
         if (prefs != null) readSpeed(prefs);
     }
 
     static float getSpeed() {
-        preferences(null);
         float value = chosenSpeed;
         return Float.isFinite(value) ? value : 1f;
     }
@@ -73,10 +71,16 @@ final class PlaybackSpeed {
         return new ArrayList<>(values.isEmpty() ? DEFAULT_SPEEDS : values);
     }
 
-    static synchronized void install(ClassLoader loader) {
+    static synchronized void install(Context app, ClassLoader loader) {
         if (installed) return;
         installed = true;
-        preferences(null);
+        // The module already has TikTok's Application. No reflective context lookup per video.
+        try {
+            preferences = app.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+            readSpeed(preferences);
+        } catch (RuntimeException error) {
+            logOnce("preferences", "speed storage unavailable: " + error.getClass().getSimpleName());
+        }
         try {
             installRemember(loader);
         } catch (Throwable error) {
@@ -152,7 +156,7 @@ final class PlaybackSpeed {
                 float value = (Float) call.args[0];
                 Object source = call.args[3];
                 if (explicitChoice(source)) {
-                    if (Float.isFinite(value)) saveSpeed(clamp(value), call.thisObject);
+                    if (Float.isFinite(value)) saveSpeed(clamp(value));
                 } else if (source == null && value == 1f && remember) {
                     // Releasing a temporary boost restores the chosen speed, without saving the boost.
                     state.apply(call.args[1], (String) call.args[2]);
@@ -284,6 +288,7 @@ final class PlaybackSpeed {
             }
         }
         if (providers.size() != 1) {
+            if (providers.isEmpty() && installLazyInline(loader, sharePackage)) return;
             logOnce("inline-install", "custom inline menu unavailable: row list provider missing or ambiguous");
             return;
         }
@@ -300,13 +305,80 @@ final class PlaybackSpeed {
                 }
             });
         }
-        hookSpeedList(providers.iterator().next(), "inline", true);
+        hookSpeedList(providers.iterator().next(), "inline", true, null);
         INLINE_PROVIDER = providers.iterator().next();
         logOnce("inline-installed", "custom inline menu hook installed");
     }
 
-    private static void installSheetMenu(ClassLoader loader) {
-        Set<Method> factories = new LinkedHashSet<>();
+    /**
+     * 48.x builds the speed list in a Kotlin lazy initializer. Several other menu rows share
+     * its lambda class. Require the speed experiment, boxed floats and the row's own initializer,
+     * and only replace the list while that row is binding. Kotlin then keeps this exact list for
+     * the later click, even if the user's settings change while the menu is open.
+     */
+    private static boolean installLazyInline(ClassLoader loader, Class<?> sharePackage) {
+        Set<Method> markers = matching(loader, Discovery.methodsUsing("is_highlight_fast_speed"),
+                false, void.class, sharePackage);
+        if (markers.size() != 1) return false;
+        Method marker = markers.iterator().next();
+        if (!calls(marker).contains("android.os.BaseBundle#getBoolean")) return false;
+        Class<?> row = marker.getDeclaringClass();
+        List<Method> binds = new ArrayList<>();
+        boolean creates = false;
+        boolean rebuilds = false;
+        for (Method method : Reflect.methods(row)) {
+            Class<?>[] p = method.getParameterTypes();
+            boolean create = !Modifier.isStatic(method.getModifiers()) && method.getReturnType() == View.class
+                    && p.length == 3 && p[0] == ViewGroup.class && p[1] == Context.class;
+            boolean rebuild = signature(method, false, void.class, Context.class, ViewGroup.class);
+            if (!create && !rebuild) continue;
+            List<String> refs = calls(method);
+            if (!refs.contains("java.lang.Number#floatValue") || !refs.contains("android.view.ViewGroup#addView")
+                    || !refs.contains("java.lang.Iterable#iterator")) continue;
+            boolean formats = false;
+            for (Method formatter : Reflect.methods(row)) {
+                if (signature(formatter, false, String.class, float.class)
+                        && refs.contains(row.getName() + "#" + formatter.getName())) formats = true;
+            }
+            if (!formats) continue;
+            binds.add(method);
+            creates |= create;
+            rebuilds |= rebuild;
+        }
+        if (!creates || !rebuilds) return false;
+        Set<String> initializers = new LinkedHashSet<>();
+        for (String call : Discovery.invokedBy(row.getName(), "<init>")) {
+            int at = call.indexOf('#');
+            if (at > 0) initializers.add(call.substring(0, at));
+        }
+        Set<Method> providers = new LinkedHashSet<>();
+        for (Method getter : speedExperiments(loader, new LinkedHashSet<>())) {
+            for (String caller : Discovery.methodsCalling(getter.getDeclaringClass().getName(), getter.getName())) {
+                String[] parts = caller.split("#", 2);
+                if (parts.length != 2 || !initializers.contains(parts[0]) || !parts[1].startsWith("invoke$")) continue;
+                Class<?> owner = Hooks.findClass(parts[0], loader);
+                if (owner == null) continue;
+                try {
+                    Method factory = owner.getDeclaredMethod(parts[1], owner);
+                    if (signature(factory, true, Object.class, owner)
+                            && calls(factory).contains("java.lang.Float#valueOf")) providers.add(factory);
+                } catch (NoSuchMethodException ignored) { }
+            }
+        }
+        if (providers.isEmpty()) return false;
+        ThreadLocal<int[]> depth = ThreadLocal.withInitial(() -> new int[1]);
+        for (Method bind : binds) {
+            Hooks.hook(bind, new Hooks.Hook() {
+                @Override protected void before(Hooks.Call call) { depth.get()[0]++; }
+                @Override protected void after(Hooks.Call call) { depth.get()[0]--; }
+            });
+        }
+        for (Method provider : providers) hookSpeedList(provider, "inline", false, depth);
+        logOnce("inline-installed", "custom inline menu hook installed (lazy)");
+        return true;
+    }
+
+    private static Set<Method> speedExperiments(ClassLoader loader, Set<Method> factories) {
         Set<Method> experimentGetters = new LinkedHashSet<>();
         for (String entry : Discovery.methodsUsing(THREE_TIMES)) {
             String[] parts = entry.split("#", 2);
@@ -335,7 +407,12 @@ final class PlaybackSpeed {
                 if (getters.size() == 1) experimentGetters.add(getters.get(0));
             }
         }
-        for (Method getter : experimentGetters) {
+        return experimentGetters;
+    }
+
+    private static void installSheetMenu(ClassLoader loader) {
+        Set<Method> factories = new LinkedHashSet<>();
+        for (Method getter : speedExperiments(loader, factories)) {
             factories.addAll(matching(loader,
                     Discovery.methodsCalling(getter.getDeclaringClass().getName(), getter.getName()),
                     true, List.class));
@@ -344,15 +421,15 @@ final class PlaybackSpeed {
             logOnce("sheet-install", "custom speed sheet unavailable: list factory missing or ambiguous");
             return;
         }
-        hookSpeedList(factories.iterator().next(), "sheet", false);
+        hookSpeedList(factories.iterator().next(), "sheet", false, null);
         logOnce("sheet-installed", "custom speed sheet hook installed");
     }
 
-    private static void hookSpeedList(Method provider, String surface, boolean inline) {
+    private static void hookSpeedList(Method provider, String surface, boolean inline, ThreadLocal<int[]> bindDepth) {
         Hooks.hook(provider, new Hooks.Hook() {
             @Override protected void after(Hooks.Call call) {
                 try {
-                    if (call.hasThrowable()) return;
+                    if (call.hasThrowable() || (bindDepth != null && bindDepth.get()[0] == 0)) return;
                     String configured = speeds;
                     boolean custom = configured != null && !configured.trim().isEmpty();
                     if (!inline && !custom) return;
@@ -389,7 +466,7 @@ final class PlaybackSpeed {
         });
     }
 
-    private static boolean nativeSpeedList(Object result) {
+    static boolean nativeSpeedList(Object result) {
         if (!(result instanceof List<?>)) return false;
         List<?> values = (List<?>) result;
         return values.equals(DEFAULT_SPEEDS) || values.equals(Arrays.asList(0.5f, 1f, 1.5f, 2f, 3f));
@@ -437,46 +514,6 @@ final class PlaybackSpeed {
         return Math.max(0.25f, Math.min(3f, value));
     }
 
-    private static synchronized SharedPreferences preferences(Object source) {
-        if (preferences != null) return preferences;
-        try {
-            Context context = context(source);
-            if (context == null) {
-                logOnce("preferences-context", "speed storage waits for the application context");
-                return null;
-            }
-            Context app = context.getApplicationContext();
-            SharedPreferences prefs = (app == null ? context : app).getSharedPreferences(FILE, Context.MODE_PRIVATE);
-            if (Float.isFinite(chosenSpeed)) prefs.edit().putFloat(KEY, chosenSpeed).apply();
-            else readSpeed(prefs);
-            preferences = prefs;
-            return prefs;
-        } catch (Throwable error) {
-            logOnce("preferences", "speed storage unavailable: " + error.getClass().getSimpleName());
-            return null;
-        }
-    }
-
-    private static Context context(Object source) throws Throwable {
-        if (source instanceof Context) return (Context) source;
-        if (source instanceof View) return ((View) source).getContext();
-        if (source != null) {
-            for (Class<?> type = source.getClass(); type != null; type = type.getSuperclass()) {
-                for (Field field : Reflect.fields(type)) {
-                    if (Modifier.isStatic(field.getModifiers()) || !Context.class.isAssignableFrom(field.getType())) continue;
-                    field.setAccessible(true);
-                    Object value = field.get(source);
-                    if (value instanceof Context) return (Context) value;
-                }
-            }
-        }
-        Class<?> thread = Class.forName("android.app.ActivityThread");
-        Method application = thread.getDeclaredMethod("currentApplication");
-        application.setAccessible(true);
-        Object value = application.invoke(null);
-        return value instanceof Context ? (Context) value : null;
-    }
-
     private static void readSpeed(SharedPreferences prefs) {
         try {
             float value = prefs.getFloat(KEY, 1f);
@@ -487,8 +524,8 @@ final class PlaybackSpeed {
         }
     }
 
-    private static synchronized void saveSpeed(float value, Object source) {
-        SharedPreferences prefs = preferences(source);
+    private static synchronized void saveSpeed(float value) {
+        SharedPreferences prefs = preferences;
         chosenSpeed = value;
         if (prefs == null) return;
         try {

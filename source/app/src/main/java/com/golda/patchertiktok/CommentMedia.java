@@ -44,19 +44,22 @@ final class CommentMedia {
             return;
         }
         Touch.install();
+        CompactCommentMenu.install(loader, commentType);
         Hooks.findAndHook(Dialog.class, "show", new Hooks.Hook() {
             @Override protected void after(Hooks.Call param) {
-                if (!Touch.holding(3_000L) || !Prefs.on(Prefs.COMMENT_MEDIA)) return;
+                boolean mediaEnabled = Prefs.on(Prefs.COMMENT_MEDIA);
+                boolean textEnabled = Prefs.on(Prefs.COMMENT_ACTIONS);
+                if ((!mediaEnabled && !textEnabled) || !Touch.holding(3_000L)) return;
                 View root = Touch.window();
                 Dialog dialog = (Dialog) param.thisObject;
-                if (root == null || dialog.getWindow() == null) return;
+                if (root == null || dialog.getWindow() == null || CompactCommentMenu.owns(dialog)) return;
                 Object comment = commentAt(root, Touch.x(), Touch.y());
                 if (comment == null) return;
-                List<DownloadModels.Item> media = media(comment);
-                if (media.isEmpty()) {
-                    return;
-                }
-                boolean sticker = Reflect.get(comment, "stickerStruct") != null;
+                List<DownloadModels.Item> media = mediaEnabled ? media(comment) : Collections.emptyList();
+                TextActions.Choice choice = textEnabled && android.os.SystemClock.uptimeMillis() - Touch.lastDown() >= 200
+                        ? TextActions.comment(comment) : null;
+                if (media.isEmpty() && choice == null) return;
+                boolean sticker = !media.isEmpty() && Reflect.get(comment, "stickerStruct") != null;
                 View decor = dialog.getWindow().getDecorView();
                 ViewTreeObserver observer = decor.getViewTreeObserver();
                 observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
@@ -77,7 +80,7 @@ final class CommentMedia {
                         ViewTreeObserver live = observer.isAlive() ? observer : decor.getViewTreeObserver();
                         if (live.isAlive()) live.removeOnPreDrawListener(this);
                         if (block == null || decor.findViewWithTag(ROW) != null) return true;
-                        addRow(block, dialog, comment, media, sticker);
+                        addRows(block, dialog, comment, media, sticker, choice);
                         return false;
                     }
                 });
@@ -198,8 +201,46 @@ final class CommentMedia {
         return null;
     }
 
-    private static void addRow(LinearLayout block, Dialog dialog, Object comment, List<DownloadModels.Item> media,
-            boolean sticker) {
+    interface Actions {
+        void add(String title, String icon, Glyph.Kind fallback, Runnable action);
+    }
+
+    static void addRows(LinearLayout block, Dialog dialog, Object comment, List<DownloadModels.Item> media,
+            boolean sticker, TextActions.Choice choice) {
+        android.app.Activity activity = Views.activity(block.getContext());
+        if (activity == null) activity = dialog.getOwnerActivity();
+        actions(activity, dialog, comment, media, sticker, choice,
+                (caption, icon, fallback, action) -> addRow(block, dialog, caption, icon, fallback, action));
+    }
+
+    static void actions(android.app.Activity host, Dialog dialog, Object comment, List<DownloadModels.Item> media,
+            boolean sticker, TextActions.Choice choice, Actions actions) {
+        if (!media.isEmpty() && Prefs.on(Prefs.COMMENT_MEDIA)) {
+            String title = sticker ? I18n.get(I18n.S.CM_SAVE_STICKER) : media.size() > 1
+                    ? String.format(java.util.Locale.ROOT, I18n.get(I18n.S.CM_SAVE_PHOTOS), media.size())
+                    : I18n.get(I18n.S.CM_SAVE_PHOTO);
+            actions.add(title, "download_fill", Glyph.Kind.DOWNLOAD, () -> {
+                if (!Prefs.on(Prefs.COMMENT_MEDIA)) return;
+                Object id = Reflect.call(comment, "getCid");
+                Object user = Reflect.call(comment, "getUser");
+                Object created = Reflect.call(comment, "getCreateTime");
+                DownloadName.Info info = new DownloadName.Info(DownloadsPlus.text(Reflect.call(user, "getUniqueId")),
+                        DownloadsPlus.text(Reflect.call(user, "getNickname")), "comment_" + id,
+                        DownloadsPlus.millis(created));
+                DownloadsPlus.save(dialog.getContext(), info, media);
+            });
+        }
+        if (choice == null || !Prefs.on(Prefs.COMMENT_ACTIONS)) return;
+        if (host == null || host.isFinishing() || host.isDestroyed()) return;
+        actions.add(I18n.get(choice.title), choice.links.isEmpty() ? "select_text" : "link_fill",
+                Glyph.Kind.TEXT, () -> {
+                    if (!choice.body.equals(Reflect.call(comment, "getText"))) return;
+                    host.getWindow().getDecorView().post(Safe.run("comment text", () -> choice.show(host)));
+                });
+    }
+
+    private static void addRow(LinearLayout block, Dialog dialog, String caption, String hostIcon,
+            Glyph.Kind fallback, Runnable action) {
         float density = block.getResources().getDisplayMetrics().density;
         View list = AutoScroll.shallowestList(dialog.getWindow().getDecorView());
         TextView sample = sampleRowText(list);
@@ -218,16 +259,17 @@ final class CommentMedia {
         card.setCornerRadius(12 * density);
         row.setBackground(card);
 
-        ImageView icon = new ImageView(block.getContext());
-        icon.setImageDrawable(new Glyph(Glyph.Kind.DOWNLOAD, color, Math.round(22 * density)));
+        ImageView icon = HostIcons.create(block.getContext(), hostIcon, Math.round(22 * density), color);
+        if (icon == null) {
+            icon = new ImageView(block.getContext());
+            icon.setImageDrawable(new Glyph(fallback, color, Math.round(22 * density)));
+        }
         LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(Math.round(22 * density), Math.round(22 * density));
-        iconParams.rightMargin = Math.round(12 * density);
+        iconParams.setMarginEnd(Math.round(12 * density));
         row.addView(icon, iconParams);
 
         TextView title = new TextView(block.getContext());
-        title.setText(sticker ? I18n.get(I18n.S.CM_SAVE_STICKER) : media.size() > 1
-                ? String.format(java.util.Locale.ROOT, I18n.get(I18n.S.CM_SAVE_PHOTOS), media.size())
-                : I18n.get(I18n.S.CM_SAVE_PHOTO));
+        title.setText(caption);
         title.setTextColor(color);
         if (sample != null) {
             title.setTextSize(TypedValue.COMPLEX_UNIT_PX, sample.getTextSize());
@@ -237,13 +279,8 @@ final class CommentMedia {
         }
         row.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
         row.setOnClickListener(Safe.click("comment media", view -> {
-            Object id = Reflect.call(comment, "getCid");
-            Object user = Reflect.call(comment, "getUser");
-            Object created = Reflect.call(comment, "getCreateTime");
-            DownloadName.Info info = new DownloadName.Info(DownloadsPlus.text(Reflect.call(user, "getUniqueId")),
-                    DownloadsPlus.text(Reflect.call(user, "getNickname")), "comment_" + id,
-                    DownloadsPlus.millis(created));
-            DownloadsPlus.save(dialog.getContext(), info, media);
+            if (!dialog.isShowing()) return;
+            action.run();
             try {
                 dialog.dismiss();
             } catch (RuntimeException ignored) {
@@ -285,7 +322,7 @@ final class CommentMedia {
         row.setPadding(left, row.getPaddingTop(), row.getPaddingRight(), row.getPaddingBottom());
         iconParams.width = theirIcon.getWidth();
         iconParams.height = theirIcon.getHeight();
-        iconParams.rightMargin = gap;
+        iconParams.setMarginEnd(gap);
         icon.setLayoutParams(iconParams);
         icon.setScaleType(ImageView.ScaleType.CENTER);
     }
