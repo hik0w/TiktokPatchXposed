@@ -76,14 +76,8 @@ final class AbLabCatalog {
         add(S.GROUP_PLAYBACK, "offline_mode_enable", "Offline videos", "Офлайн-видео",
                 "Offline videos mode in TikTok",
                 "Режим офлайн-видео в TikTok");
-        add(S.GROUP_PLAYBACK, "enable_danmaku_landscape", "Landscape scrolling comments", "Бегущие комментарии",
-                "Scrolling comments (Danmaku) in landscape",
-                "Бегущие комментарии (Danmaku) в горизонтальном режиме");
 
         // Comments
-        add(S.AB_COMMENTS, "tt_comment_double_tap_to_like", "Double tap to like a comment", "Двойной тап по комментарию",
-                "Double-tap a comment to like it (JSON)",
-                "Двойной тап по комментарию для лайка (JSON)");
         add(S.AB_COMMENTS, "tt_comment_repost_interaction", "Repost with a comment", "Репост с комментарием",
                 "Repost videos with your own comment (1 = on)",
                 "Репост видео со своим комментарием (1 = вкл)");
@@ -191,9 +185,6 @@ final class AbLabCatalog {
         add(S.AB_CAMERA, "camera_teleprompter_mode", "Teleprompter", "Телесуфлёр",
                 "Teleprompter mode in TikTok camera (1 = on)",
                 "Режим телесуфлёра в камере TikTok (1 = вкл)");
-        add(S.AB_CAMERA, "video_capture_green_screen_standalone", "Green screen", "Хромакей",
-                "Standalone Green Screen button in camera",
-                "Отдельная кнопка хромакея (Green Screen) в камере");
 
         // Ads & Startup
         add(S.AB_OTHER, "enable_normal_splash_ad", "Startup ads", "Реклама при запуске",

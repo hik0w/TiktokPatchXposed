@@ -122,7 +122,6 @@ final class AbOverrides {
         }
         if (Prefs.on(Prefs.CAMERA_EXTRAS)) {
             VALUES.put("camera_teleprompter_mode", 1);
-            VALUES.put("video_capture_green_screen_standalone", true);
         }
         if (Prefs.on(Prefs.EXTRA_GESTURES)) {
             VALUES.put("long_press_speed_up_enable", true);
