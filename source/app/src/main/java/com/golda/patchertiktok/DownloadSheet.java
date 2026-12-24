@@ -194,6 +194,21 @@ final class DownloadSheet {
         modal.present(picker::dismissed);
     }
 
+    /** Content of its own in the sheet, which it leaves through {@code close}. */
+    interface Panel {
+        /** Fills {@code sheet}; returns the part of it that scrolls, or null. */
+        View build(LinearLayout sheet, Palette palette, Runnable close);
+    }
+
+    static void showPanel(Activity activity, Panel panel) {
+        DownloadSheet modal = new DownloadSheet(activity);
+        Window window = modal.dialog.getWindow();
+        // A text field stays above the keyboard.
+        if (window != null) window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        modal.scroll = panel.build(modal.sheet, modal.palette, modal::close);
+        modal.present(null);
+    }
+
     private void present(Runnable dismissed) {
         dialog.setContentView(sheet);
         dialog.setCanceledOnTouchOutside(true);

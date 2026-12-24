@@ -41,7 +41,7 @@ final class SettingStyle {
             case EXTRA_GESTURES: return S.GESTURES_HINT;
             case SPEED_3X: case COMMENT_REPOSTS: return null;
             // Actions that need a warning should remain explicit even with details collapsed.
-            case NEW_PROFILE: case AB_LAB: case BLOCK_HOLD_REPOST: case SELF_REPOST:
+            case NEW_PROFILE: case AB_LAB: case BLOCK_HOLD_REPOST: case SELF_REPOST: case LIST_BAR: case RECAP:
             case GHOST_READ: case READ_ON_REPLY: case AUTO_STREAK: case SPOOF_ANDROID_ID:
             case LIVE_RECORD: case NO_TRACKERS: case NO_TIKTOK_ANALYTICS:
             case AUTO_TRANSLATE: case REGION_DETAILS: case COMMENT_MEDIA: case COPY_PROFILE:
@@ -66,6 +66,10 @@ final class SettingStyle {
             case DOWNLOAD_ANY: case NO_WATERMARK: case AVATAR_DOWNLOAD: return Glyph.Kind.DOWNLOAD;
             case ACCENT: case ACCENT_PICK: return Glyph.Kind.PALETTE;
             case CUSTOM_FILTER: case FILTER_SETUP: return Glyph.Kind.TUNE;
+            case LIST_BAR: return Glyph.Kind.SORT;
+            case RECAP: return Glyph.Kind.PLAY;
+            case RECAP_OPEN: return Glyph.Kind.CALENDAR;
+            case SAVED_VIDEOS: return Glyph.Kind.BOOKMARK_FILLED;
             case VIDEO_INFO: return Glyph.Kind.INFO_FILLED;
             case COMMENT_ACTIONS: return Glyph.Kind.TEXT;
             case MESSAGE_LINKS: return Glyph.Kind.COMMENT;
@@ -157,6 +161,7 @@ final class SettingStyle {
             case EXTRA_CHAT_ARCHIVE: return "archive_fill";
             case COPY_COMMENT: return "doc_on_doc_fill";
             case TRANSLATE_EXCLUDE: return "languages_tick_fill";
+            case SAVED_VIDEOS:
             case EXTRA_FAVORITES: return "bookmark_fill";
             case EXTRA_COMMENT_MEDIA: return "microphone_fill";
             case EXTRA_COMMENT_TOOLS:
@@ -188,7 +193,12 @@ final class SettingStyle {
             case HIDE_PASSKEY: return "person_passkey_fill";
             case NO_TRACKERS: return "shield_lock_fill";
             case AUTO_STREAK: return "fire_fill";
+            case LIST_BAR: return "arrow_up_arrow_down_fill";
+            case RECAP: return "line_chart_fill";
+            case RECAP_OPEN: return "trophy_fill";
+            case LIKED_VIDEOS:
             case BLOCK_HOLD_REPOST: return "heart_fill";
+            case REPOSTED_VIDEOS:
             case SELF_REPOST: return "repost_fill";
             case REPOST_PURGE: return "trash_bin_fill";
             case NO_LOGIN_WALL: return "person_key_fill";

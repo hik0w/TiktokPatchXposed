@@ -64,6 +64,7 @@ final class SeenVideos {
                         || p[1] != long.class || p[2] != long.class) continue;
                 Hooks.hook(method, new Hooks.Hook() {
                     @Override protected void after(Hooks.Call param) {
+                        if (Prefs.on(Prefs.RECAP)) WatchRecap.progress((String) param.args[0], (Long) param.args[1]);
                         if (Prefs.on(Prefs.HIDE_SEEN)) progress((String) param.args[0], (Long) param.args[1], (Long) param.args[2]);
                     }
                 });
@@ -209,7 +210,7 @@ final class SeenVideos {
     }
 
     /** The signed-in account's id, or "guest"; ids are digits, so the two never collide. */
-    private static String currentAccount() {
+    static String currentAccount() {
         try {
             if (users == null) users = StreakApi.service(classLoader, USER_SERVICE);
             Object id = Reflect.call(users, "getCurrentUserID");

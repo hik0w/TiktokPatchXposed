@@ -81,7 +81,7 @@ final class RepostCleaner {
         void checkOwner(Account account) throws Exception { requireOwner(owner, account); }
     }
 
-    private static String owner(ClassLoader loader) throws Exception {
+    static String owner(ClassLoader loader) throws Exception {
         Object current = Reflect.call(StreakApi.service(loader, USER_SERVICE), "getCurrentUserID");
         return current instanceof String ? (String) current : null;
     }
@@ -97,7 +97,7 @@ final class RepostCleaner {
         Object service = Class.forName(UPVOTE_SERVICE, true, loader).getConstructor().newInstance();
         Method page = pageMethod(service.getClass());
         return collect(id, () -> owner(loader), itemCarrier(loader),
-                offset -> await(page.invoke(service, id, offset, PAGE, null)), wanted, progress, PAGE_PAUSE_MS);
+                offset -> await(ListOrder.raw(() -> page.invoke(service, id, offset, PAGE, null))), wanted, progress, PAGE_PAUSE_MS);
     }
 
     static Batch collect(String owner, Account account, int carrier, PageSource source,
@@ -204,7 +204,7 @@ final class RepostCleaner {
     }
 
     /** A missing response cannot be counted as a successful operation. */
-    private static void check(Object answer) throws IOException {
+    static void check(Object answer) throws IOException {
         if (answer == null) throw new IOException("missing response");
         Object code = Reflect.get(answer, "status_code");
         if (code == null) code = Reflect.get(answer, "statusCode");
@@ -214,7 +214,7 @@ final class RepostCleaner {
     }
 
     /** Subscribes to a stream or a single and waits for its first value. */
-    private static Object await(Object source) throws Exception {
+    static Object await(Object source) throws Exception {
         if (source == null) throw new IOException("no answer");
         Method subscribe = subscribe(source.getClass());
         Class<?> listener = subscribe.getParameterTypes()[0];
