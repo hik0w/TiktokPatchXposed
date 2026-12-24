@@ -18,7 +18,7 @@ final class SettingsSearch {
 
     /** Convert separators and accents in one pass. Keep Ukrainian and other non-Latin
      * letters intact, and do not split words at Arabic vowel marks. */
-    private static String normalize(String value) {
+    static String normalize(String value) {
         String lower = Normalizer.normalize(value.toLowerCase(Locale.ROOT), Normalizer.Form.NFC);
         StringBuilder out = new StringBuilder(lower.length());
         boolean separator = false;
@@ -79,6 +79,8 @@ final class SettingsSearch {
             case Prefs.REMEMBER_SPEED: return new S[]{S.SPEEDS};
             case Prefs.EXTRA_GESTURES: return new S[]{S.HOLD_SPEED};
             case Prefs.AMOLED: return new S[]{S.FONT};
+            case Prefs.RECAP: return new S[]{S.RECAP_OPEN};
+            case Prefs.LIST_BAR: return new S[]{S.LIKED_VIDEOS, S.SAVED_VIDEOS, S.REPOSTED_VIDEOS};
             case Prefs.ACCENT: return new S[]{S.ACCENT_PICK};
             case Prefs.BURN_IN: return new S[]{S.BURN_IN_DIM, S.HIDE_PARTS, S.REFRESH_RATE, S.OVERLAY_OPACITY};
             case Prefs.QUALITY_PICKER: return new S[]{S.DL_PLACE};
@@ -138,6 +140,9 @@ final class SettingsSearch {
                 words = I18n.get(S.NO_DOUBLE_TAP_LIKE) + " " + I18n.get(S.DOUBLE_TAP_COMMENTS)
                         + " " + I18n.get(S.DOUBLE_TAP_LIKE) + " даблтап двойной тап лайк комментарии double tap like comments";
                 break;
+            case LIKED_VIDEOS: words = "лайки порядок сортировка сначала старые liked likes sort order oldest shuffle"; break;
+            case SAVED_VIDEOS: words = "избранное закладки порядок сортировка сначала старые saved favorites favourites bookmarks sort order oldest shuffle"; break;
+            case REPOSTED_VIDEOS: words = "репосты порядок сортировка сначала старые reposts reposted sort order oldest shuffle"; break;
             case REPOST_PURGE: words = "удалить репосты очистить все репосты clear delete all reposts"; break;
             case SPEEDS: words = "скорости воспроизведения скорость плеер playback speeds"; break;
             case HOLD_SPEED: words = "удержание ускорение при зажатии край экрана 2x 3x speed hold boost edge"; break;
@@ -167,6 +172,8 @@ final class SettingsSearch {
         switch (key) {
             case Prefs.HIDE_PHOTOS: return "карусель слайдшоу слайды фотопосты фото carousel slideshow photos photo mode";
             case Prefs.AUTHOR_REGION: return "страна автора флаг country flag";
+            case Prefs.RECAP: return "статистика время просмотра любимые авторы stats statistics wrapped screen time top creators distance";
+            case Prefs.LIST_BAR: return "порядок сначала старые случайный поиск дата sort order oldest newest random shuffle search date favorites likes";
             case Prefs.FILTER_LANGUAGE: return "рекомендации скрыть другие языки язык регион фильтр видео hide language filter feed for you fyp";
             case Prefs.AB_LAB: return "разработчик разработчиков эксперименты аб флаги ab flags a/b developer experiments";
             case Prefs.REGION_DETAILS: return "флаг подробности flag details";

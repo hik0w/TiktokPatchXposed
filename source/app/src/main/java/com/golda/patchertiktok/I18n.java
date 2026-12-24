@@ -114,7 +114,10 @@ final class I18n {
         BACKUP_UNDO, BACKUP_UNDO_HINT, BACKUP_UNDONE, BACKUP_NOTHING_TO_UNDO,
         VIDEO_INFO, VIDEO_INFO_DESC, VIDEO_PUBLISHED, VIDEO_DURATION, VIDEO_RESOLUTION, VIDEO_VIEWS, VIDEO_LIKES, VIDEO_COMMENTS, VIDEO_SHARES, VIDEO_SAVES,
         COMMENT_ACTIONS, COMMENT_ACTIONS_DESC, MESSAGE_LINKS, MESSAGE_LINKS_DESC, SELECT_TEXT, TEXT_AND_LINKS, COPY_TEXT,
-        PICK_ORIGINALS, PICK_ALL, PICK_NONE, PICK_DOWNLOAD, PICK_POSITION, PICK_NO_PREVIEW
+        PICK_ORIGINALS, PICK_ALL, PICK_NONE, PICK_DOWNLOAD, PICK_POSITION, PICK_NO_PREVIEW,
+        LIST_WAIT,
+        LIST_BAR, LIST_BAR_DESC, LIKED_VIDEOS, SAVED_VIDEOS, REPOSTED_VIDEOS, ORDER_NEWEST, ORDER_OLDEST, ORDER_SHUFFLE, ORDER_FOOTER, LIST_SEARCH, LIST_FROM,
+        RECAP, RECAP_DESC, RECAP_OPEN, RECAP_TODAY, RECAP_WEEK, RECAP_SINCE, RECAP_TIME, RECAP_VIDEOS, RECAP_SCROLLED, RECAP_CREATORS, RECAP_EMPTY, RECAP_CLEAR, RECAP_CLEAR_TEXT
     }
 
     // Separate factories keep inactive languages out of startup, including their arrays and lambdas.
@@ -214,7 +217,10 @@ final class I18n {
                 "Undo last import", "Changes made after importing will stay. Undo is available until you close mod settings.", "Import undone", "There are no imported changes left to undo.",
                 "About this video", "Press and hold the date in the feed to see video details and stats.", "Published", "Duration", "Resolution", "Views", "Likes", "Comments", "Shares", "Saves",
                 "Comment text and links", "Press and hold a comment to select text or open a link.", "Links in messages", "Press and hold a message to choose a link to open.", "Select text", "Text and links", "Copy text",
-                "Full size · original order", "Select all", "Deselect all", "Download (%d)", "Photo %1$d of %2$d", "Preview unavailable"
+                "Full size · original order", "Select all", "Deselect all", "Download (%d)", "Photo %1$d of %2$d", "Preview unavailable",
+                "Going through your list…",
+                "Sort liked, saved and reposted videos", "Adds a small bar to these tabs on your profile: oldest first, shuffle, search or start at a date.", "Liked videos", "Saved videos", "Reposts", "Newest first", "Oldest first", "Shuffle", "Sorted by when you liked, saved or reposted a video.", "Caption, creator or sound", "Start at a date",
+                "Watch recap", "Counts your watch time, videos, how far you scrolled and the creators you watch most. Stays on this phone.", "Open recap", "Today", "Last 7 days", "Since %s", "Watch time", "Videos", "Scrolled", "Most watched creators", "Nothing counted yet. Watch a few videos and come back.", "Clear recap", "Deletes everything counted for this account. This can’t be undone."
         };
     }
 
@@ -314,7 +320,10 @@ final class I18n {
                 "Отменить последний импорт", "Ваши правки после импорта сохранятся. Отмена доступна до выхода из настроек мода.", "Импорт отменён", "Не осталось изменений, которые можно отменить.",
                 "О видео", "Удерживайте дату в ленте, чтобы увидеть данные видео и статистику.", "Дата публикации", "Длительность", "Разрешение", "Просмотры", "Лайки", "Комментарии", "Поделились", "В избранном",
                 "Текст и ссылки в комментариях", "Удерживайте комментарий, чтобы выделить текст или открыть ссылку.", "Ссылки в сообщениях", "Удерживайте сообщение, чтобы выбрать ссылку и открыть её.", "Выделить текст", "Текст и ссылки", "Копировать текст",
-                "Полный размер, исходный порядок", "Выбрать все", "Снять все", "Скачать (%d)", "Фото %1$d из %2$d", "Нет миниатюры"
+                "Полный размер, исходный порядок", "Выбрать все", "Снять все", "Скачать (%d)", "Фото %1$d из %2$d", "Нет миниатюры",
+                "Просматриваем ваш список…",
+                "Сортировка лайков, избранного и репостов", "Небольшая панель на этих вкладках профиля: сначала старые, вперемешку, поиск или начало с даты.", "Понравившиеся видео", "Избранные видео", "Репосты", "Сначала новые", "Сначала старые", "Вперемешку", "По времени, когда вы поставили лайк, сохранили или репостнули видео.", "Описание, автор или звук", "Начать с даты",
+                "Итоги просмотра", "Считает время просмотра, видео, сколько вы пролистали и кого смотрите чаще всего. Данные остаются на этом телефоне.", "Открыть итоги", "Сегодня", "Последние 7 дней", "С %s", "Время просмотра", "Видео", "Пролистано", "Кого вы смотрите чаще", "Пока пусто. Посмотрите несколько видео и вернитесь.", "Очистить итоги", "Удалит всё, что посчитано для этого аккаунта. Отменить это нельзя."
         };
     }
 
@@ -414,7 +423,10 @@ final class I18n {
                 "Скасувати останній імпорт", "Правки після імпорту збережуться. Скасування доступне до виходу з налаштувань мода.", "Імпорт скасовано", "Більше немає змін для скасування.",
                 "Про відео", "Утримуйте дату в стрічці, щоб побачити дані відео й статистику.", "Дата публікації", "Тривалість", "Роздільна здатність", "Перегляди", "Уподобання", "Коментарі", "Поширення", "У вибраному",
                 "Текст і посилання в коментарях", "Утримуйте коментар, щоб виділити текст або відкрити посилання.", "Посилання в повідомленнях", "Утримуйте повідомлення, щоб вибрати й відкрити посилання.", "Виділити текст", "Текст і посилання", "Копіювати текст",
-                "Повний розмір, початковий порядок", "Вибрати всі", "Зняти вибір", "Завантажити (%d)", "Фото %1$d із %2$d", "Мініатюра недоступна"
+                "Повний розмір, початковий порядок", "Вибрати всі", "Зняти вибір", "Завантажити (%d)", "Фото %1$d із %2$d", "Мініатюра недоступна",
+                "Переглядаємо ваш список…",
+                "Сортування вподобань, збереженого й репостів", "Невелика панель на цих вкладках профілю: спочатку старі, упереміш, пошук або початок із дати.", "Вподобані відео", "Збережені відео", "Репости", "Спочатку нові", "Спочатку старі", "Упереміш", "За часом, коли ви вподобали, зберегли або репостнули відео.", "Опис, автор або звук", "Почати з дати",
+                "Підсумки перегляду", "Рахує час перегляду, відео, скільки ви прогорнули та кого дивитеся найчастіше. Дані залишаються на цьому телефоні.", "Відкрити підсумки", "Сьогодні", "Останні 7 днів", "З %s", "Час перегляду", "Відео", "Прогорнуто", "Кого ви дивитеся найчастіше", "Поки порожньо. Перегляньте кілька відео й поверніться.", "Очистити підсумки", "Видалить усе, що пораховано для цього акаунта. Скасувати це не можна."
         };
     }
 
@@ -514,7 +526,10 @@ final class I18n {
                 "Letzten Import rückgängig machen", "Spätere Änderungen bleiben erhalten. Dies ist möglich, bis du die Mod-Einstellungen schließt.", "Import rückgängig gemacht", "Es gibt keine importierten Änderungen mehr.",
                 "Über dieses Video", "Halte das Datum im Feed gedrückt, um Videodetails und Statistiken zu sehen.", "Veröffentlicht", "Dauer", "Auflösung", "Aufrufe", "Gefällt mir", "Kommentare", "Geteilt", "Gespeichert",
                 "Text und Links in Kommentaren", "Halte einen Kommentar gedrückt, um Text auszuwählen oder einen Link zu öffnen.", "Links in Nachrichten", "Halte eine Nachricht gedrückt, um einen Link auszuwählen und zu öffnen.", "Text auswählen", "Text und Links", "Text kopieren",
-                "Volle Größe, ursprüngliche Reihenfolge", "Alle auswählen", "Auswahl aufheben", "Laden (%d)", "Foto %1$d von %2$d", "Vorschau nicht verfügbar"
+                "Volle Größe, ursprüngliche Reihenfolge", "Alle auswählen", "Auswahl aufheben", "Laden (%d)", "Foto %1$d von %2$d", "Vorschau nicht verfügbar",
+                "Deine Liste wird durchgesehen …",
+                "Likes, Favoriten und Reposts sortieren", "Fügt diesen Tabs in deinem Profil eine kleine Leiste hinzu: älteste zuerst, gemischt, Suche oder ab einem Datum.", "Gelikte Videos", "Gespeicherte Videos", "Reposts", "Neueste zuerst", "Älteste zuerst", "Gemischt", "Sortiert danach, wann du ein Video gelikt, gespeichert oder repostet hast.", "Beschreibung, Creator oder Sound", "Ab einem Datum",
+                "Rückblick", "Zählt, wie lange du schaust, wie viele Videos, wie weit du scrollst und welche Creator du am meisten siehst. Bleibt auf diesem Handy.", "Rückblick öffnen", "Heute", "Letzte 7 Tage", "Seit %s", "Angesehen", "Videos", "Gescrollt", "Meistgesehene Creator", "Noch nichts gezählt. Schau ein paar Videos und komm wieder.", "Rückblick löschen", "Löscht alles, was für dieses Konto gezählt wurde. Das lässt sich nicht rückgängig machen."
         };
     }
 
@@ -614,7 +629,10 @@ final class I18n {
                 "Deshacer la última importación", "Se conservarán los cambios posteriores. Puedes deshacer la importación hasta cerrar los ajustes del mod.", "Importación deshecha", "No quedan cambios importados que deshacer.",
                 "Sobre este vídeo", "Mantén pulsada la fecha en el feed para ver los detalles y las estadísticas del vídeo.", "Publicación", "Duración", "Resolución", "Visualizaciones", "Me gusta", "Comentarios", "Veces compartido", "Guardados",
                 "Texto y enlaces en comentarios", "Mantén pulsado un comentario para seleccionar texto o abrir un enlace.", "Enlaces en mensajes", "Mantén pulsado un mensaje para elegir el enlace que quieres abrir.", "Seleccionar texto", "Texto y enlaces", "Copiar texto",
-                "Tamaño completo y orden original", "Elegir todas", "Desmarcar todas", "Descargar (%d)", "Foto %1$d de %2$d", "Vista previa no disponible"
+                "Tamaño completo y orden original", "Elegir todas", "Desmarcar todas", "Descargar (%d)", "Foto %1$d de %2$d", "Vista previa no disponible",
+                "Recorriendo tu lista…",
+                "Ordenar me gusta, guardados y republicados", "Añade una pequeña barra a estas pestañas de tu perfil: más antiguos primero, aleatorio, búsqueda o desde una fecha.", "Vídeos que te gustan", "Vídeos guardados", "Republicados", "Más recientes primero", "Más antiguos primero", "Aleatorio", "Según cuándo diste me gusta, guardaste o republicaste el vídeo.", "Descripción, creador o sonido", "Empezar en una fecha",
+                "Resumen de lo visto", "Cuenta el tiempo que ves, los vídeos, cuánto te desplazas y los creadores que más ves. Se queda en este teléfono.", "Abrir resumen", "Hoy", "Últimos 7 días", "Desde el %s", "Tiempo", "Vídeos", "Recorrido", "Creadores más vistos", "Todavía no hay datos. Mira unos vídeos y vuelve.", "Borrar resumen", "Borra todo lo contado para esta cuenta. No se puede deshacer."
         };
     }
 
@@ -714,7 +732,10 @@ final class I18n {
                 "Desfazer a última importação", "As alterações posteriores serão mantidas. Você pode desfazer a importação até fechar as configurações do mod.", "Importação desfeita", "Não há mais alterações importadas para desfazer.",
                 "Sobre o vídeo", "Toque e segure a data no feed para ver os detalhes e as estatísticas do vídeo.", "Publicação", "Duração", "Resolução", "Visualizações", "Curtidas", "Comentários", "Compartilhamentos", "Favoritos",
                 "Texto e links nos comentários", "Toque e segure um comentário para selecionar o texto ou abrir um link.", "Links nas mensagens", "Toque e segure uma mensagem para escolher o link que deseja abrir.", "Selecionar texto", "Texto e links", "Copiar texto",
-                "Tamanho e ordem originais", "Selecionar todas", "Desmarcar todas", "Baixar (%d)", "Foto %1$d de %2$d", "Prévia indisponível"
+                "Tamanho e ordem originais", "Selecionar todas", "Desmarcar todas", "Baixar (%d)", "Foto %1$d de %2$d", "Prévia indisponível",
+                "Percorrendo sua lista…",
+                "Ordenar curtidos, salvos e republicados", "Adiciona uma pequena barra a essas abas do seu perfil: mais antigos primeiro, aleatório, busca ou a partir de uma data.", "Vídeos curtidos", "Vídeos salvos", "Republicações", "Mais recentes primeiro", "Mais antigos primeiro", "Aleatório", "De acordo com quando você curtiu, salvou ou republicou o vídeo.", "Legenda, criador ou som", "Começar em uma data",
+                "Resumo do que você viu", "Conta quanto tempo você assiste, os vídeos, quanto rola a tela e os criadores que mais vê. Fica neste celular.", "Abrir resumo", "Hoje", "Últimos 7 dias", "Desde %s", "Tempo", "Vídeos", "Rolagem", "Criadores mais vistos", "Nada contado ainda. Assista a alguns vídeos e volte.", "Limpar resumo", "Apaga tudo o que foi contado para esta conta. Não é possível desfazer."
         };
     }
 
@@ -814,7 +835,10 @@ final class I18n {
                 "Annuler la dernière importation", "Tes modifications ultérieures seront conservées. L’annulation reste possible jusqu’à la fermeture des paramètres du mod.", "Importation annulée", "Il ne reste aucune modification importée à annuler.",
                 "À propos de la vidéo", "Appuie longuement sur la date dans le fil pour voir les détails et les statistiques de la vidéo.", "Publication", "Durée", "Résolution", "Vues", "J’aime", "Commentaires", "Partages", "Favoris",
                 "Texte et liens des commentaires", "Appuie longuement sur un commentaire pour sélectionner du texte ou ouvrir un lien.", "Liens dans les messages", "Appuie longuement sur un message pour choisir un lien à ouvrir.", "Sélectionner du texte", "Texte et liens", "Copier le texte",
-                "Taille réelle, ordre d’origine", "Tout sélectionner", "Tout désélectionner", "Télécharger (%d)", "Photo %1$d sur %2$d", "Aperçu indisponible"
+                "Taille réelle, ordre d’origine", "Tout sélectionner", "Tout désélectionner", "Télécharger (%d)", "Photo %1$d sur %2$d", "Aperçu indisponible",
+                "Parcours de ta liste…",
+                "Trier les vidéos aimées, enregistrées et republiées", "Ajoute une petite barre à ces onglets de ton profil : plus anciennes d’abord, aléatoire, recherche ou à partir d’une date.", "Vidéos aimées", "Vidéos enregistrées", "Republications", "Plus récentes d’abord", "Plus anciennes d’abord", "Aléatoire", "Selon le moment où tu as aimé, enregistré ou republié la vidéo.", "Légende, créateur ou son", "Commencer à une date",
+                "Bilan de visionnage", "Compte le temps passé à regarder, les vidéos, la distance défilée et les créateurs que tu regardes le plus. Reste sur ce téléphone.", "Ouvrir le bilan", "Aujourd’hui", "7 derniers jours", "Depuis le %s", "Temps", "Vidéos", "Défilement", "Créateurs les plus regardés", "Rien pour l’instant. Regarde quelques vidéos et reviens.", "Effacer le bilan", "Supprime tout ce qui a été compté pour ce compte. Cette action est irréversible."
         };
     }
 
@@ -914,7 +938,10 @@ final class I18n {
                 "Annulla l’ultima importazione", "Le modifiche successive verranno mantenute. Puoi annullare fino alla chiusura delle impostazioni della mod.", "Importazione annullata", "Non ci sono più modifiche importate da annullare.",
                 "Informazioni sul video", "Tieni premuta la data nel feed per vedere i dettagli e le statistiche del video.", "Pubblicazione", "Durata", "Risoluzione", "Visualizzazioni", "Mi piace", "Commenti", "Condivisioni", "Preferiti",
                 "Testo e link nei commenti", "Tieni premuto un commento per selezionare il testo o aprire un link.", "Link nei messaggi", "Tieni premuto un messaggio per scegliere quale link aprire.", "Seleziona testo", "Testo e link", "Copia testo",
-                "Piena risoluzione, ordine originale", "Seleziona tutto", "Deseleziona tutto", "Scarica (%d)", "Foto %1$d di %2$d", "Anteprima non disponibile"
+                "Piena risoluzione, ordine originale", "Seleziona tutto", "Deseleziona tutto", "Scarica (%d)", "Foto %1$d di %2$d", "Anteprima non disponibile",
+                "Scorro il tuo elenco…",
+                "Ordina Mi piace, salvati e repost", "Aggiunge una piccola barra a queste schede del tuo profilo: prima i meno recenti, ordine casuale, ricerca o da una data.", "Video che ti piacciono", "Video salvati", "Repost", "Prima i più recenti", "Prima i meno recenti", "Casuale", "In base a quando hai messo Mi piace, salvato o ripubblicato il video.", "Descrizione, creator o suono", "Inizia da una data",
+                "Riepilogo dei video visti", "Conta quanto tempo guardi, i video, quanto scorri e i creator che guardi di più. Resta su questo telefono.", "Apri riepilogo", "Oggi", "Ultimi 7 giorni", "Dal %s", "Tempo", "Video", "Scorrimento", "Creator più visti", "Ancora niente. Guarda qualche video e torna qui.", "Cancella riepilogo", "Elimina tutto ciò che è stato contato per questo account. Non si può annullare."
         };
     }
 
@@ -1014,7 +1041,10 @@ final class I18n {
                 "Cofnij ostatni import", "Późniejsze zmiany zostaną zachowane. Możesz cofnąć import do czasu zamknięcia ustawień moda.", "Cofnięto import", "Nie ma już zaimportowanych zmian do cofnięcia.",
                 "O filmie", "Przytrzymaj datę w kanale, aby zobaczyć szczegóły i statystyki filmu.", "Data publikacji", "Czas trwania", "Rozdzielczość", "Wyświetlenia", "Polubienia", "Komentarze", "Udostępnienia", "W ulubionych",
                 "Tekst i linki w komentarzach", "Przytrzymaj komentarz, aby zaznaczyć tekst lub otworzyć link.", "Linki w wiadomościach", "Przytrzymaj wiadomość, aby wybrać link do otwarcia.", "Zaznacz tekst", "Tekst i linki", "Kopiuj tekst",
-                "Pełny rozmiar, oryginalna kolejność", "Zaznacz wszystkie", "Odznacz wszystkie", "Pobierz (%d)", "Zdjęcie %1$d z %2$d", "Brak podglądu"
+                "Pełny rozmiar, oryginalna kolejność", "Zaznacz wszystkie", "Odznacz wszystkie", "Pobierz (%d)", "Zdjęcie %1$d z %2$d", "Brak podglądu",
+                "Przeglądam twoją listę…",
+                "Sortowanie polubionych, zapisanych i repostów", "Dodaje mały pasek do tych kart w profilu: od najstarszych, losowo, wyszukiwanie lub od wybranej daty.", "Polubione filmy", "Zapisane filmy", "Reposty", "Od najnowszych", "Od najstarszych", "Losowo", "Według czasu polubienia, zapisania lub repostowania filmu.", "Opis, twórca lub dźwięk", "Zacznij od daty",
+                "Podsumowanie oglądania", "Liczy czas oglądania, filmy, ile przewijasz i których twórców oglądasz najczęściej. Zostaje na tym telefonie.", "Otwórz podsumowanie", "Dzisiaj", "Ostatnie 7 dni", "Od %s", "Czas", "Filmy", "Przewinięto", "Najczęściej oglądani twórcy", "Na razie pusto. Obejrzyj kilka filmów i wróć.", "Wyczyść podsumowanie", "Usuwa wszystko, co policzono dla tego konta. Nie można tego cofnąć."
         };
     }
 
@@ -1114,7 +1144,10 @@ final class I18n {
                 "Son içe aktarmayı geri al", "Sonradan yaptığın değişiklikler korunur. Mod ayarlarını kapatana kadar geri alabilirsin.", "İçe aktarma geri alındı", "Geri alınacak değişiklik kalmadı.",
                 "Video hakkında", "Video ayrıntılarını ve istatistikleri görmek için akıştaki tarihe basılı tut.", "Yayın tarihi", "Süre", "Çözünürlük", "İzlenme", "Beğeni", "Yorum", "Paylaşım", "Favorilere ekleme",
                 "Yorum metni ve bağlantıları", "Metin seçmek veya bağlantı açmak için yoruma basılı tut.", "Mesajlardaki bağlantılar", "Açılacak bağlantıyı seçmek için mesaja basılı tut.", "Metin seç", "Metin ve bağlantılar", "Metni kopyala",
-                "Tam boyut, orijinal sıra", "Tümünü seç", "Seçimi kaldır", "İndir (%d)", "%2$d fotoğraftan %1$d.", "Önizleme yok"
+                "Tam boyut, orijinal sıra", "Tümünü seç", "Seçimi kaldır", "İndir (%d)", "%2$d fotoğraftan %1$d.", "Önizleme yok",
+                "Listen taranıyor…",
+                "Beğenilen, kaydedilen ve yeniden paylaşılanları sırala", "Profilindeki bu sekmelere küçük bir çubuk ekler: önce en eski, karışık, arama veya bir tarihten başlama.", "Beğenilen videolar", "Kaydedilen videolar", "Yeniden paylaşımlar", "Önce en yeni", "Önce en eski", "Karışık", "Videoyu beğendiğin, kaydettiğin veya yeniden paylaştığın zamana göre.", "Açıklama, içerik üretici veya ses", "Bir tarihten başla",
+                "İzleme özeti", "İzleme süreni, videoları, ne kadar kaydırdığını ve en çok izlediğin içerik üreticilerini sayar. Bu telefonda kalır.", "Özeti aç", "Bugün", "Son 7 gün", "%s tarihinden beri", "Süre", "Videolar", "Kaydırma", "En çok izlediklerin", "Henüz bir şey yok. Birkaç video izleyip geri gel.", "Özeti temizle", "Bu hesap için sayılan her şeyi siler. Bu işlem geri alınamaz."
         };
     }
 
@@ -1214,7 +1247,10 @@ final class I18n {
                 "Urungkan impor terakhir", "Perubahan setelah impor tetap disimpan. Kamu bisa mengurungkan impor hingga menutup pengaturan mod.", "Impor diurungkan", "Tidak ada lagi perubahan impor yang bisa diurungkan.",
                 "Tentang video", "Tekan lama tanggal di beranda untuk melihat detail dan statistik video.", "Diterbitkan", "Durasi", "Resolusi", "Tayangan", "Suka", "Komentar", "Dibagikan", "Disimpan",
                 "Teks dan tautan di komentar", "Tekan lama komentar untuk memilih teks atau membuka tautan.", "Tautan di pesan", "Tekan lama pesan untuk memilih tautan yang ingin dibuka.", "Pilih teks", "Teks dan tautan", "Salin teks",
-                "Ukuran penuh, urutan asli", "Pilih semua", "Batalkan pilihan", "Unduh (%d)", "Foto %1$d dari %2$d", "Pratinjau tidak tersedia"
+                "Ukuran penuh, urutan asli", "Pilih semua", "Batalkan pilihan", "Unduh (%d)", "Foto %1$d dari %2$d", "Pratinjau tidak tersedia",
+                "Menelusuri daftarmu…",
+                "Urutkan video yang disukai, disimpan, dan diposting ulang", "Menambahkan bilah kecil di tab ini pada profilmu: terlama dulu, acak, cari, atau mulai dari tanggal tertentu.", "Video yang disukai", "Video yang disimpan", "Postingan ulang", "Terbaru dulu", "Terlama dulu", "Acak", "Berdasarkan waktu kamu menyukai, menyimpan, atau memposting ulang video.", "Keterangan, kreator, atau suara", "Mulai dari tanggal",
+                "Rekap tontonan", "Menghitung waktu menonton, video, seberapa jauh kamu menggulir, dan kreator yang paling sering kamu tonton. Tetap di ponsel ini.", "Buka rekap", "Hari ini", "7 hari terakhir", "Sejak %s", "Waktu", "Video", "Digulir", "Kreator paling sering ditonton", "Belum ada data. Tonton beberapa video lalu kembali.", "Hapus rekap", "Menghapus semua yang dihitung untuk akun ini. Tindakan ini tidak dapat dibatalkan."
         };
     }
 
@@ -1344,7 +1380,10 @@ final class I18n {
                 "التراجع عن آخر استيراد", "ستبقى التعديلات اللاحقة محفوظة. يمكنك التراجع إلى أن تغلق إعدادات التعديل.", "تم التراجع عن الاستيراد", "لا توجد تغييرات مستوردة يمكن التراجع عنها.",
                 "حول الفيديو", "اضغط مطولًا على التاريخ في صفحة الفيديوهات لعرض تفاصيل الفيديو وإحصاءاته.", "تاريخ النشر", "المدة", "الدقة", "المشاهدات", "الإعجابات", "التعليقات", "المشاركات", "مرات الحفظ",
                 "النص والروابط في التعليقات", "اضغط مطولاً على تعليق لتحديد النص أو فتح رابط.", "الروابط في الرسائل", "اضغط مطولاً على رسالة لاختيار الرابط الذي تريد فتحه.", "تحديد النص", "النص والروابط", "نسخ النص",
-                "الحجم الكامل والترتيب الأصلي", "تحديد الكل", "إلغاء تحديد الكل", "تنزيل (%d)", "الصورة %1$d من %2$d", "المعاينة غير متاحة"
+                "الحجم الكامل والترتيب الأصلي", "تحديد الكل", "إلغاء تحديد الكل", "تنزيل (%d)", "الصورة %1$d من %2$d", "المعاينة غير متاحة",
+                "جارٍ تصفح قائمتك…",
+                "ترتيب الإعجابات والمحفوظات وإعادات النشر", "يضيف شريطًا صغيرًا إلى علامات التبويب هذه في ملفك الشخصي: الأقدم أولاً أو عشوائي أو بحث أو البدء من تاريخ.", "الفيديوهات التي أعجبتك", "الفيديوهات المحفوظة", "إعادات النشر", "الأحدث أولاً", "الأقدم أولاً", "عشوائي", "حسب وقت إعجابك بالفيديو أو حفظه أو إعادة نشره.", "الوصف أو منشئ المحتوى أو الصوت", "البدء من تاريخ",
+                "ملخص المشاهدة", "يحسب وقت المشاهدة والفيديوهات ومسافة التمرير وأكثر منشئي المحتوى مشاهدة. يبقى على هذا الهاتف.", "فتح الملخص", "اليوم", "آخر 7 أيام", "منذ %s", "الوقت", "الفيديوهات", "التمرير", "الأكثر مشاهدة", "لا شيء بعد. شاهد بعض الفيديوهات ثم عُد.", "مسح الملخص", "يحذف كل ما تم حسابه لهذا الحساب. لا يمكن التراجع عن ذلك."
         };
     }
 
@@ -1447,7 +1486,10 @@ final class I18n {
                 "撤销上次导入", "保留导入后手动修改的设置。关闭模组设置后将无法撤销。", "已撤销导入", "没有可撤销的导入更改。",
                 "视频详情", "长按信息流中的日期即可查看视频详情和统计数据。", "发布日期", "时长", "分辨率", "播放量", "点赞", "评论", "分享", "收藏",
                 "评论文字和链接", "长按评论可选择文字或打开链接。", "消息中的链接", "长按消息即可选择要打开的链接。", "选择文字", "文字和链接", "复制文字",
-                "原尺寸，按原顺序排列", "全选", "取消全选", "下载（%d）", "第 %1$d 张，共 %2$d 张", "无法预览"
+                "原尺寸，按原顺序排列", "全选", "取消全选", "下载（%d）", "第 %1$d 张，共 %2$d 张", "无法预览",
+                "正在浏览你的列表…",
+                "排序喜欢、收藏和转发的视频", "在个人主页的这些标签页上添加一个小工具栏：最早优先、随机、搜索或从某个日期开始。", "喜欢的视频", "收藏的视频", "转发的视频", "最新优先", "最早优先", "随机", "按你点赞、收藏或转发视频的时间排序。", "文案、创作者或音乐", "从某个日期开始",
+                "观看总结", "统计观看时长、视频数、滑动距离和你最常看的创作者。数据只保存在这部手机上。", "打开总结", "今天", "最近 7 天", "自 %s 起", "观看时长", "视频", "滑动距离", "最常看的创作者", "还没有数据。看几个视频再回来吧。", "清除总结", "删除此账号的所有统计数据。此操作无法撤销。"
         };
     }
 

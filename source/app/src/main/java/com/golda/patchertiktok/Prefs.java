@@ -87,6 +87,8 @@ final class Prefs {
     static final String OLD_VIDEOS = "hide_old_videos";
     /** Leave videos already watched out of For You when TikTok sends them again. */
     static final String HIDE_SEEN = "hide_seen_videos";
+    /** Count what is watched, for {@link WatchRecap}. */
+    static final String RECAP = "watch_recap";
     static final String KEEP_UNSENT = "keep_unsent_messages";
     /** Replaced by DOUBLE_TAP_ACTION. Keep the key for existing installations and backups. */
     static final String NO_DOUBLE_TAP_LIKE = "no_double_tap_like";
@@ -150,6 +152,12 @@ final class Prefs {
     /** Playback quality per network: 0 TikTok's pick, 1 best, 2 smallest. */
     static final String QUALITY_WIFI = "quality_wifi";
     static final String QUALITY_MOBILE = "quality_mobile";
+    /** The bar on the user's own lists that sorts them. */
+    static final String LIST_BAR = "list_bar";
+    /** An order of {@link OrderedList} for each of the user's own lists. */
+    static final String LIKED_ORDER = "liked_order";
+    static final String SAVED_ORDER = "saved_order";
+    static final String REPOSTS_ORDER = "reposts_order";
     static final String NO_LOGIN_WALL = "no_login_wall";
     static final String AUTO_TRANSLATE = "auto_translate_comments";
     static final String HIDE_BUTTONS = "hide_side_buttons";
@@ -254,6 +262,8 @@ final class Prefs {
         // Forcing the experimental layout can make follows disappear on refresh (#33).
         // Keep explicit choices, including those reviewed during backup import.
         DEFAULTS.put(NEW_PROFILE, false);
+        DEFAULTS.put(LIST_BAR, true);
+        DEFAULTS.put(RECAP, true);
         DEFAULTS.put(DIM_TOP_BAR, false);
         DEFAULTS.put(DIM_BOTTOM_BAR, false);
         DEFAULTS.put(HIDE_FRIENDS_TAB, false);
@@ -387,6 +397,7 @@ final class Prefs {
         NUMBERS.put(QUALITY_WIFI, loaded.getLong(QUALITY_WIFI, 0));
         NUMBERS.put(QUALITY_MOBILE, loaded.getLong(QUALITY_MOBILE, 0));
         NUMBERS.put(DOWNLOAD_PLACE, loaded.getLong(DOWNLOAD_PLACE, 0));
+        for (String key : new String[]{LIKED_ORDER, SAVED_ORDER, REPOSTS_ORDER}) NUMBERS.put(key, loaded.getLong(key, 0));
         NUMBERS.put(UPDATE_LAST_CHECK, loaded.getLong(UPDATE_LAST_CHECK, 0));
         NUMBERS.put(UPDATE_CODE, loaded.getLong(UPDATE_CODE, 0));
         rebuildRules();
@@ -417,7 +428,8 @@ final class Prefs {
     /** Text strings, numbers and the region, besides the switches in {@link #DEFAULTS}. */
     private static final String[] TEXT_KEYS = {REGION, FILTER_WORDS, FILTER_AUTHORS, FILTER_COUNTRIES, SPEEDS, DOUBLE_TAP_ACTION, TRANSLATE_EXCLUDE, FEED_LANGUAGES,
             STREAK_STICKER, STREAK_STICKER_TITLE, STREAK_STICKER_URL, STREAK_EXCLUDED, FEED_REGION, DOWNLOAD_NAME, DOWNLOAD_FOLDER};
-    private static final String[] LONG_KEYS = {FILTER_MIN_LIKES, FILTER_MIN_VIEWS, ACCENT_COLOR, OVERLAY_OPACITY, REFRESH_RATE, HD_BITRATE, HOLD_SPEED, STREAK_TIME, QUALITY_WIFI, QUALITY_MOBILE, DOWNLOAD_PLACE};
+    private static final String[] LONG_KEYS = {FILTER_MIN_LIKES, FILTER_MIN_VIEWS, ACCENT_COLOR, OVERLAY_OPACITY, REFRESH_RATE, HD_BITRATE, HOLD_SPEED, STREAK_TIME, QUALITY_WIFI, QUALITY_MOBILE, DOWNLOAD_PLACE,
+            LIKED_ORDER, SAVED_ORDER, REPOSTS_ORDER};
 
     static final String AB_PINS = "ab_lab_pins";
 

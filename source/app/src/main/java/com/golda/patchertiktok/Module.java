@@ -107,6 +107,7 @@ final class Module {
         }
         run("friend card", () -> FeedFilter.installCardInsertion(loader));
         run("seen videos", () -> SeenVideos.install(app, loader));
+        run("watch recap", () -> WatchRecap.install(app));
         run("stories seen", () -> StoriesSeen.install(app, loader));
         run("unmute", () -> Unmute.install(loader));
         run("hd upload", () -> HdUpload.install(loader));
@@ -156,6 +157,7 @@ final class Module {
         run("foreground", () -> Foreground.install(app));
         run("settings row", () -> SettingsEntry.install(app, loader));
         run("profile menu", () -> ProfileMenuEntry.install(loader));
+        run("list order", () -> ListOrder.install(app, loader));
         run("auto streaks", () -> AutoStreakManager.install(app, loader));
         run("code index release", Discovery::release);
         RuntimeLog.log(BuildConfig.VERSION_NAME + " started in " + app.getPackageName());

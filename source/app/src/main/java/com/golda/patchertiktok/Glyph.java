@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable;
 
 /** Menu silhouettes and controls share a 24-unit grid. Build paths once per drawable. */
 final class Glyph extends Drawable {
-    enum Kind { BACK, CHEVRON, EXPAND, COLLAPSE, CHECK, SEARCH, FEED, PLAY, PALETTE, DOWNLOAD, COMMENT, GLOBE, GHOST, FLAME, ACCOUNT, INFO, INFO_FILLED, NOTE, IMAGE, SCROLL, FLASK, TEXT, TUNE, CLOSE, PLUS, RESET, BOOKMARK, BOOKMARK_FILLED }
+    enum Kind { BACK, CHEVRON, EXPAND, COLLAPSE, CHECK, SEARCH, FEED, PLAY, PALETTE, DOWNLOAD, COMMENT, GLOBE, GHOST, FLAME, ACCOUNT, INFO, INFO_FILLED, NOTE, IMAGE, SCROLL, FLASK, TEXT, TUNE, CLOSE, PLUS, RESET, BOOKMARK, BOOKMARK_FILLED, SORT, CALENDAR }
 
     private final Kind kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -253,6 +253,29 @@ final class Glyph extends Drawable {
                 path.lineTo(12, 16.4f);
                 path.lineTo(5, 21);
                 path.close();
+                break;
+            case SORT:
+                paint.setStrokeWidth(2.1f);
+                path.moveTo(7.5f, 19.5f);
+                path.lineTo(7.5f, 4.5f);
+                path.moveTo(3.5f, 8.5f);
+                path.lineTo(7.5f, 4.5f);
+                path.lineTo(11.5f, 8.5f);
+                path.moveTo(16.5f, 4.5f);
+                path.lineTo(16.5f, 19.5f);
+                path.moveTo(12.5f, 15.5f);
+                path.lineTo(16.5f, 19.5f);
+                path.lineTo(20.5f, 15.5f);
+                break;
+            case CALENDAR:
+                paint.setStrokeWidth(1.9f);
+                path.addRoundRect(3.5f, 5, 20.5f, 20.5f, 3, 3, Path.Direction.CW);
+                path.moveTo(3.5f, 10);
+                path.lineTo(20.5f, 10);
+                path.moveTo(8, 3);
+                path.lineTo(8, 6.5f);
+                path.moveTo(16, 3);
+                path.lineTo(16, 6.5f);
                 break;
             case PLUS:
                 paint.setStrokeWidth(2.1f);

@@ -533,6 +533,7 @@ public final class ModSettingsActivity extends Activity {
             new Setting(Category.INTERFACE, S.GROUP_NAVIGATION, S.DIM_BOTTOM_BAR, null, Prefs.DIM_BOTTOM_BAR),
             new Setting(Category.INTERFACE, S.GROUP_NAVIGATION, S.HIDE_FRIENDS_TAB, null, Prefs.HIDE_FRIENDS_TAB),
             new Setting(Category.INTERFACE, S.GROUP_NAVIGATION, S.HIDE_CREATE_TAB, null, Prefs.HIDE_CREATE_TAB),
+            new Setting(Category.INTERFACE, S.GROUP_PROFILE, S.LIST_BAR, S.LIST_BAR_DESC, Prefs.LIST_BAR),
             new Setting(Category.INTERFACE, S.GROUP_PROFILE, S.NEW_PROFILE, S.NEW_PROFILE_DESC, Prefs.NEW_PROFILE),
             new Setting(Category.INTERFACE, S.GROUP_PROFILE, S.ACCOUNT_DATE, S.ACCOUNT_DATE_DESC, Prefs.ACCOUNT_DATE),
             new Setting(Category.INTERFACE, S.GROUP_PROFILE, S.HIDE_INBOX_STORIES, S.HIDE_INBOX_STORIES_DESC, Prefs.HIDE_INBOX_STORIES),
@@ -589,6 +590,7 @@ public final class ModSettingsActivity extends Activity {
             new Setting(Category.REGION, null, S.REGION_LANGUAGE, S.REGION_LANGUAGE_DESC, Prefs.REGION_LANGUAGE),
             new Setting(Category.REGION, null, S.FEED_REGION_OWN, S.FEED_REGION_OWN_DESC, Prefs.FEED_REGION_OWN),
             new Setting(Category.STREAKS, null, S.AUTO_STREAK, S.AUTO_STREAK_DESC, Prefs.AUTO_STREAK),
+            new Setting(Category.ACCOUNT, null, S.RECAP, S.RECAP_DESC, Prefs.RECAP),
             new Setting(Category.ACCOUNT, null, S.BLOCK_HOLD_REPOST, S.BLOCK_HOLD_REPOST_DESC, Prefs.BLOCK_HOLD_REPOST),
             new Setting(Category.ACCOUNT, null, S.COMMENT_REPOSTS, S.COMMENT_REPOSTS_DESC, Prefs.COMMENT_REPOSTS),
             new Setting(Category.ACCOUNT, null, S.SELF_REPOST, S.SELF_REPOST_DESC, Prefs.SELF_REPOST),
@@ -1145,7 +1147,8 @@ public final class ModSettingsActivity extends Activity {
 
     /** Feature names as Module installs them, shown with the setting they belong to. */
     private static final String[][] FEATURE_TITLES = {
-            {"profile menu", "MOD_SETTINGS"}, {"navigation bars", "GROUP_NAVIGATION"},
+            {"profile menu", "MOD_SETTINGS"}, {"list order", "LIST_BAR"}, {"watch recap", "RECAP"},
+            {"navigation bars", "GROUP_NAVIGATION"},
             {"feed filter", "ADS"}, {"search ads", "PROMO"}, {"rendered ads", "ADS"}, {"startup ads", "ADS"},
             {"LIVE button", "LIVE"}, {"seekbar", "SEEKBAR"}, {"remember clear display", "REMEMBER_CLEAN"},
                 {"edge speed", "HOLD_SPEED"},
@@ -1406,6 +1409,13 @@ public final class ModSettingsActivity extends Activity {
                 wifi.setText(qualityLabel(Prefs.QUALITY_WIFI));
                 mobile.setText(qualityLabel(Prefs.QUALITY_MOBILE));
             });
+        } else if (Prefs.RECAP.equals(key)) {
+            navigation(card, S.RECAP_OPEN, null, view -> openRecap());
+        } else if (Prefs.LIST_BAR.equals(key)) {
+            for (ListOrder.Kind kind : ListOrder.Kind.values()) {
+                TextView value = navigation(card, kind.title, orderLabel(kind), view -> openSheet(orderSheet(kind)));
+                syncs.add(() -> value.setText(orderLabel(kind)));
+            }
         } else if (Prefs.AMOLED.equals(key)) {
             TextView value = navigation(card, S.FONT, fontLabel(), view -> openSheet(fontSheet()));
             syncs.add(() -> value.setText(fontLabel()));
@@ -1748,6 +1758,14 @@ public final class ModSettingsActivity extends Activity {
     private View qualitySheet(String key) {
         List<Integer> choices = java.util.Arrays.asList(PlaybackQuality.AUTO, PlaybackQuality.BEST, PlaybackQuality.SAVER);
         return choiceSheet(key, choices, mode -> I18n.get(QUALITY_NAMES[mode]), S.QUALITY_FOOTER, null);
+    }
+
+    private static String orderLabel(ListOrder.Kind kind) { return I18n.get(ListOrder.ORDERS[kind.order()]); }
+
+    /** The order of the user's own liked, saved or reposted videos. */
+    private View orderSheet(ListOrder.Kind kind) {
+        List<Integer> orders = java.util.Arrays.asList(OrderedList.NEWEST, OrderedList.OLDEST, OrderedList.SHUFFLE);
+        return choiceSheet(kind.key, orders, order -> I18n.get(ListOrder.ORDERS[order]), S.ORDER_FOOTER, () -> ListOrder.changed(kind));
     }
 
     private String holdSpeedLabel(int value) {
@@ -4235,6 +4253,186 @@ public final class ModSettingsActivity extends Activity {
             }
             return true;
         });
+    }
+
+    // ---- watch recap -----------------------------------------------------------------------
+
+    /** Today, the last seven days and everything since the first day, with the creators watched the most. */
+    private View recapPage(WatchLog log) {
+        Page page = new Page(I18n.get(S.RECAP));
+        if (log.isEmpty()) {
+            page.footer(I18n.get(S.RECAP_EMPTY));
+            return page.root;
+        }
+        int today = WatchRecap.today();
+        page.section(I18n.get(S.RECAP_TODAY));
+        figures(page.card(), log.day(today));
+
+        page.section(I18n.get(S.RECAP_WEEK));
+        LinearLayout week = page.card();
+        WatchLog.Sum days = log.sum(today - 6, today);
+        figures(week, days);
+        if (days.ms > 0) weekChart(week, log, today);
+
+        List<WatchLog.Creator> top = log.top(5);
+        if (!top.isEmpty()) {
+            page.section(I18n.get(S.RECAP_CREATORS));
+            LinearLayout creators = page.card();
+            creators.setPadding(0, dp(6), 0, dp(10));
+            for (WatchLog.Creator creator : top) creatorRow(creators, creator, top.get(0).ms);
+        }
+
+        page.section(String.format(locale, I18n.get(S.RECAP_SINCE), java.time.LocalDate.ofEpochDay(log.since()).format(
+                java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).withLocale(locale))));
+        LinearLayout all = page.card();
+        figures(all, log.total());
+        LinearLayout clear = row(all);
+        texts(clear, I18n.get(S.RECAP_CLEAR), null);
+        clear.setOnClickListener(Safe.click("settings", view -> openSheet(clearRecapSheet())));
+        return page.root;
+    }
+
+    private void openRecap() {
+        View top = pages.peek();
+        WatchRecap.read(log -> {
+            if (!isFinishing() && pages.peek() == top) push(recapPage(log), true);
+        });
+    }
+
+    private View clearRecapSheet() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout info = row(content);
+        info.setClickable(false);
+        info.setBackground(null);
+        texts(info, I18n.get(S.RECAP), I18n.get(S.RECAP_CLEAR_TEXT));
+        LinearLayout clear = row(content);
+        texts(clear, I18n.get(S.RECAP_CLEAR), null);
+        clear.setOnClickListener(Safe.click("settings", view -> {
+            WatchRecap.clear();
+            closeSheet();
+            pop();
+        }));
+        LinearLayout cancel = row(content);
+        texts(cancel, getString(android.R.string.cancel), null);
+        cancel.setOnClickListener(Safe.click("settings", view -> closeSheet()));
+        return content;
+    }
+
+    /** Time, videos and the way scrolled, side by side. */
+    private void figures(LinearLayout card, WatchLog.Sum sum) {
+        LinearLayout row = new LinearLayout(this);
+        row.setPaddingRelative(dp(16), dp(14), dp(8), dp(14));
+        figure(row, S.RECAP_TIME, WatchRecap.time(sum.ms));
+        figure(row, S.RECAP_VIDEOS, String.format(locale, "%,d", sum.videos));
+        figure(row, S.RECAP_SCROLLED, WatchRecap.distance(getResources().getDisplayMetrics(), sum.videos));
+        card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void figure(LinearLayout row, S name, String value) {
+        LinearLayout figure = new LinearLayout(this);
+        figure.setOrientation(LinearLayout.VERTICAL);
+        TextView number = recapText(figure, value, 20, true);
+        number.setMaxLines(1);
+        // "12 Std. 34 Min." gets smaller rather than cut off.
+        number.setAutoSizeTextTypeUniformWithConfiguration(11, 20, 1, TypedValue.COMPLEX_UNIT_SP);
+        number.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(28)));
+        recapText(figure, I18n.get(name), 13, false);
+        figure.setContentDescription(I18n.get(name) + ": " + value);
+        figure.setFocusable(true);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        params.setMarginEnd(dp(8));
+        row.addView(figure, params);
+    }
+
+    private TextView recapText(LinearLayout parent, String value, float size, boolean strong) {
+        TextView text = new TextView(this);
+        text.setText(value);
+        text.setTextSize(size);
+        text.setTypeface(strong ? Fonts.semibold(this) : Fonts.regular(this));
+        text.setTextColor(strong ? palette.textPrimary : palette.textSecondary);
+        parent.addView(text, new LinearLayout.LayoutParams(-2, -2));
+        return text;
+    }
+
+    /** The time watched on each of seven days. One bar is told in words, the longest at first; a tap picks another. */
+    private void weekChart(LinearLayout card, WatchLog log, int today) {
+        LinearLayout chart = new LinearLayout(this);
+        chart.setOrientation(LinearLayout.VERTICAL);
+        chart.setPadding(dp(16), dp(2), dp(16), dp(12));
+        TextView words = recapText(chart, "", 14, false);
+        LinearLayout bars = new LinearLayout(this);
+        int longest = today;
+        for (int day = today - 6; day <= today; day++) if (log.day(day).ms > log.day(longest).ms) longest = day;
+        long most = log.day(longest).ms;
+        java.time.format.DateTimeFormatter date = java.time.format.DateTimeFormatter.ofPattern(
+                android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEdMMM"), locale);
+        List<Runnable> paint = new ArrayList<>();
+        int[] chosen = {longest};
+        for (int day = today - 6; day <= today; day++) {
+            int own = day;
+            long ms = log.day(day).ms;
+            java.time.LocalDate when = java.time.LocalDate.ofEpochDay(day);
+            LinearLayout column = new LinearLayout(this);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            View bar = new View(this);
+            GradientDrawable fill = new GradientDrawable();
+            float round = dp(4);
+            fill.setCornerRadii(new float[]{round, round, round, round, 0, 0, 0, 0});
+            bar.setBackground(fill);
+            column.addView(bar, new LinearLayout.LayoutParams(dp(22), ms == 0 ? 0 : Math.max(dp(3), (int) (dp(84) * ms / most))));
+            View base = new View(this);
+            base.setBackgroundColor(palette.pressed);
+            column.addView(base, new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.75f))));
+            TextView weekday = recapText(column, when.getDayOfWeek().getDisplayName(java.time.format.TextStyle.SHORT, locale), 12, false);
+            weekday.setPadding(0, dp(4), 0, 0);
+            String told = when.format(date) + " · " + WatchRecap.time(ms);
+            column.setContentDescription(told);
+            paint.add(() -> {
+                boolean on = chosen[0] == own;
+                fill.setColor(on ? palette.accent : palette.textTertiary);
+                weekday.setTextColor(on ? palette.textPrimary : palette.textSecondary);
+                column.setSelected(on);
+                if (on) words.setText(told);
+            });
+            column.setOnClickListener(Safe.click("settings", view -> {
+                chosen[0] = own;
+                for (Runnable each : paint) each.run();
+            }));
+            bars.addView(column, new LinearLayout.LayoutParams(0, dp(116), 1));
+        }
+        for (Runnable each : paint) each.run();
+        chart.addView(bars, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(chart, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /** A creator with the time spent on them, as a bar against the one watched the most. */
+    private void creatorRow(LinearLayout card, WatchLog.Creator creator, long most) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(16), dp(8), dp(16), dp(6));
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = recapText(line, creator.name, 15, true);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        String time = WatchRecap.time(creator.ms);
+        ((LinearLayout.LayoutParams) recapText(line, time, 14, false).getLayoutParams()).setMarginStart(dp(12));
+        row.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout track = new LinearLayout(this);
+        View bar = new View(this);
+        bar.setBackground(rounded(palette.accent, dp(2)));
+        float share = Math.max(0.01f, creator.ms / (float) most);
+        track.addView(bar, new LinearLayout.LayoutParams(0, dp(4), share));
+        track.addView(new View(this), new LinearLayout.LayoutParams(0, dp(4), 1 - share));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(6);
+        row.addView(track, params);
+        row.setContentDescription(creator.name + ": " + time);
+        row.setFocusable(true);
+        card.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private android.icu.text.MeasureFormat ageFormat;
