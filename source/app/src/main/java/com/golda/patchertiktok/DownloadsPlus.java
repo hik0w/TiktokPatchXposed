@@ -206,8 +206,8 @@ public final class DownloadsPlus {
             Runnable dismissed) {
         List<DownloadSheet.Row> rows = new ArrayList<>();
         List<List<DownloadModels.Item>> jobs = new ArrayList<>();
-        if (!options(post, photo, rows, jobs)) return false;
-        List<DownloadModels.Item> pictures = jobs.get(0);
+        boolean media = options(post, photo, rows, jobs);
+        List<DownloadModels.Item> pictures = media ? jobs.get(0) : Collections.emptyList();
         boolean picker = photo && PhotoSelection.available(pictures);
         if (picker) {
             DownloadSheet.Row select = new DownloadSheet.Row(I18n.get(I18n.S.DL_PICK_PHOTOS),
@@ -215,13 +215,16 @@ public final class DownloadsPlus {
             select.arrow = false;
             rows.add(1, select);
         }
+        DownloadName.Info info = info(post, id);
+        int commentsIndex = rows.size();
+        Runnable comments = original == null ? null : CommentDownload.addRow(rows, activity, post, info, photo);
+        if (!media && comments == null) return false;
         if (original != null) {
             // If there are no separate thumbnails the native picker is still the only photo chooser.
             rows.add(new DownloadSheet.Row(I18n.get(photo && !picker ? I18n.S.DL_PICK_PHOTOS : I18n.S.DL_ORIGINAL),
                     I18n.get(photo ? I18n.S.DL_PICK_PHOTOS_DESC : I18n.S.DL_ORIGINAL_DESC),
                     Glyph.Kind.DOWNLOAD, DownloadSheet.APP_TILE, false));
         }
-        DownloadName.Info info = info(post, id);
         AtomicBoolean transferred = new AtomicBoolean();
         if (!ACTIVE.add(id)) return false;
         try {
@@ -230,6 +233,8 @@ public final class DownloadsPlus {
                         if (which < 0 || which >= rows.size() || transferred.get()) return;
                         if (original != null && which == rows.size() - 1) {
                             original.run();
+                        } else if (comments != null && which == commentsIndex) {
+                            comments.run();
                         } else if (picker && which == 1) {
                             transferred.set(PhotoPicker.show(activity, pictures,
                                     selected -> download(activity, info, id, selected), () -> ACTIVE.remove(id)));
@@ -334,7 +339,7 @@ public final class DownloadsPlus {
         }
     }
 
-    private static void toast(Context app, String message) {
+    static void toast(Context app, String message) {
         try {
             new Handler(Looper.getMainLooper()).post(Safe.run("downloads", () -> {
                 try { Toast.makeText(app, message, Toast.LENGTH_SHORT).show(); } catch (RuntimeException ignored) { }
