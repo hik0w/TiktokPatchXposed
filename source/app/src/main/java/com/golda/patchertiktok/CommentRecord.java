@@ -35,11 +35,10 @@ final class CommentRecord {
                 .put("likes", raw.optLong("digg_count"))
                 .put("created_at", seconds > 0 && seconds <= 253402300799L
                         ? UTC.format(Instant.ofEpochSecond(seconds)) : JSONObject.NULL)
-                .put("reply_count", raw.optLong("reply_comment_total", raw.optLong("reply_count")))
-                .put("replies", new JSONArray());
+                .put("reply_count", raw.optLong("reply_comment_total", raw.optLong("reply_count")));
         if (raw.optInt("stick_position") > 0 || flag(raw, "author_pin")) json.put("is_pinned", true);
         if (flag(raw, "is_author_digged")) json.put("author_digged", true);
-        if (parent != null) json.put("parent_comment_id", parent);
+        if (parent != null) json.put("parent_comment_id", parent).put("replies", new JSONArray());
         String target = text(raw, "reply_to_reply_id");
         if (validId(target)) json.put("replied_to_id", target);
         files = media ? new ArrayList<>() : Collections.emptyList();

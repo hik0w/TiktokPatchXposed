@@ -6,6 +6,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.io.FilterWriter;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.time.OffsetDateTime;
@@ -267,6 +268,48 @@ public class CommentExportTest {
         assertEquals(0, job.expectedTotal);
         assertEquals(2, job.roots);
         assertEquals(3, result.getInt("downloaded_items_total"));
+    }
+
+    @Test public void writesEarlyThreadsBeforeRequestingEveryReplyListOnThePage() throws Exception {
+        CommentExport job = job();
+        StringWriter output = new StringWriter();
+        job.write(output, (parent, cursor) -> {
+            JSONArray items = new JSONArray();
+            if (parent == null) {
+                for (int i = 1; i <= 50; i++) items.put(new JSONObject().put("cid", i).put("reply_count", 1));
+            } else {
+                if ("50".equals(parent)) assertTrue(output.toString().contains("earliest reply"));
+                items.put(new JSONObject().put("cid", "100" + parent)
+                        .put("text", "1".equals(parent) ? "earliest reply" : parent));
+            }
+            return new JSONObject().put("status_code", 0).put("comments", items).put("has_more", 0);
+        }, null);
+        JSONObject result = new JSONObject(output.toString());
+        assertEquals(100, result.getInt("total_comments"));
+        JSONObject last = result.getJSONArray("comments").getJSONObject(49);
+        assertEquals("50", last.getJSONArray("replies").getJSONObject(0).getString("text"));
+    }
+
+    @Test public void writeFailureCancelsOutstandingReplyRequests() throws Exception {
+        CountDownLatch cancelled = new CountDownLatch(1);
+        CommentPages.Source source = new CommentPages.Source() {
+            @Override public JSONObject page(String parent, long cursor) throws Exception {
+                if (parent == null) return new JSONObject("{'status_code':0,'has_more':0,'comments':["
+                        + "{'cid':1,'reply_count':1,'text':'first'},{'cid':2,'reply_count':1},"
+                        + "{'cid':3,'reply_count':1},{'cid':4,'reply_count':1},{'cid':5,'reply_count':1}]}");
+                if ("3".equals(parent) || "4".equals(parent)) cancelled.await(3, TimeUnit.SECONDS);
+                return new JSONObject("{'status_code':0,'has_more':0,'comments':[{'cid':" + parent + "0}]}");
+            }
+
+            @Override public void cancel() { cancelled.countDown(); }
+        };
+        FilterWriter full = new FilterWriter(new StringWriter()) {
+            @Override public void write(String text, int offset, int length) throws IOException {
+                if (text.contains("first")) throw new IOException("full");
+            }
+        };
+        assertThrows(IOException.class, () -> job().write(full, source, null));
+        assertEquals(0, cancelled.getCount());
     }
 
     @Test public void parallelThreadsFinishOutOfOrderButKeepTheirOriginalParentsAndOrder() throws Exception {

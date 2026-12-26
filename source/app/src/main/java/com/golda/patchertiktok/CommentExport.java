@@ -7,7 +7,8 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.io.Writer;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** One export. Fetch independent reply lists concurrently, then write each root page in server order. */
 final class CommentExport {
     enum Phase { COMMENTS, REPLIES, MEDIA, SAVING }
+
+    private static final int REPLY_WORKERS = 2;
 
     final String videoId;
     final String authorId;
@@ -77,36 +80,18 @@ final class CommentExport {
 
     void write(Writer output, CommentPages.Source source, CommentFiles.Store store) throws IOException, JSONException {
         CommentPages pages = new CommentPages(this, source);
-        ExecutorService workers = Executors.newFixedThreadPool(2);
+        ExecutorService workers = Executors.newFixedThreadPool(REPLY_WORKERS);
         active = source;
         String reason;
+        boolean complete = false;
         try (CommentFiles media = new CommentFiles(this, store)) {
             output.write("{\n  \"comments\": [");
-            reason = pages.read(null, batch -> {
-                List<Discussion> threads = new ArrayList<>(batch.size());
-                phase = Phase.REPLIES;
-                for (JSONObject raw : batch) {
-                    Discussion thread = new Discussion(raw, pages, store != null);
-                    threads.add(thread);
-                    if (thread.root.json.optLong("reply_count") > 0) {
-                        thread.pending = workers.submit(() -> thread.load(pages));
-                    }
-                }
-                for (Discussion thread : threads) media.submit(thread.root);
-                for (Discussion thread : threads) thread.join(media);
-                phase = Phase.MEDIA;
-                media.finish();
-                for (Discussion thread : threads) {
-                    if (written++ != 0) output.write(',');
-                    output.write("\n    ");
-                    output.write(thread.root.json.toString(2).replace("\n", "\n    "));
-                }
-                phase = Phase.COMMENTS;
-                lastResponse = System.nanoTime();
-            });
+            reason = pages.read(null, batch -> writePage(batch, pages, workers, media, output));
+            complete = true;
         } finally {
             active = null;
             workers.shutdownNow();
+            if (!complete) source.cancel();
         }
         phase = Phase.SAVING;
         if (reason != null && roots == 0) throw new IOException(reason);
@@ -124,6 +109,38 @@ final class CommentExport {
         // Final counters are unknown when the first page is written.
         output.write("\n  ],");
         output.write(metadata.toString(2).substring(1));
+    }
+
+    private void writePage(List<JSONObject> batch, CommentPages pages, ExecutorService workers,
+            CommentFiles media, Writer output) throws IOException, JSONException {
+        Iterator<JSONObject> input = batch.iterator();
+        ArrayDeque<Discussion> threads = new ArrayDeque<>();
+        int requested = 0;
+        while (input.hasNext() || !threads.isEmpty()) {
+            phase = Phase.REPLIES;
+            // Keep at most one running and one queued reply list per worker.
+            while (input.hasNext() && requested < 2 * REPLY_WORKERS) {
+                Discussion thread = new Discussion(input.next(), pages, media.enabled());
+                threads.add(thread);
+                if (thread.root.json.optLong("reply_count") > 0) {
+                    thread.pending = workers.submit(() -> thread.load(pages));
+                    requested++;
+                }
+                media.submit(thread.root);
+            }
+            int ready = 0;
+            for (Discussion thread : threads) {
+                thread.join(media);
+                ready++;
+                if (thread.pending != null) requested--;
+                // Let the workers continue with the next lists while we write completed ones.
+                if (input.hasNext() && requested == REPLY_WORKERS) break;
+            }
+            media.finish();
+            for (int i = 0; i < ready; i++) threads.remove().write(output);
+        }
+        phase = Phase.COMMENTS;
+        lastResponse = System.nanoTime();
     }
 
     private final class Discussion {
@@ -164,7 +181,6 @@ final class CommentExport {
                     incomplete++;
                 }
             }
-            JSONArray list = root.json.getJSONArray("replies");
             for (CommentRecord reply : items.values()) {
                 String id = reply.json.optString("replied_to_id");
                 CommentRecord target = root.id.equals(id) ? root : items.get(id);
@@ -172,9 +188,26 @@ final class CommentExport {
                     String username = target.json.getJSONObject("author").getString("username");
                     if (!username.isEmpty()) reply.json.put("replied_to_username", username);
                 }
-                list.put(reply.json);
                 files.submit(reply);
             }
+        }
+
+        void write(Writer output) throws IOException, JSONException {
+            if (written++ != 0) output.write(',');
+            output.write("\n    ");
+            // Append replies individually so a long thread never needs a second full copy as a string.
+            String head = root.json.toString(2);
+            output.write(head.substring(0, head.length() - 1).trim().replace("\n", "\n    "));
+            output.write(",\n      \"replies\": [");
+            boolean first = true;
+            for (CommentRecord reply : items.values()) {
+                if (!first) output.write(',');
+                first = false;
+                output.write("\n        ");
+                output.write(reply.json.toString(2).replace("\n", "\n        "));
+            }
+            if (!first) output.write("\n      ");
+            output.write("]\n    }");
         }
     }
 

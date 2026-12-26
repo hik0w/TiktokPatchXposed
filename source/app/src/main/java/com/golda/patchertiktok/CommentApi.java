@@ -195,6 +195,7 @@ final class CommentApi implements CommentPages.Source {
     @Override public void cancel() {
         List<Object> running;
         synchronized (this) {
+            blocked = true;
             notifyAll();
             running = new ArrayList<>(active);
         }

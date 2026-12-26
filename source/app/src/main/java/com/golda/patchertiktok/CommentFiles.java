@@ -27,6 +27,8 @@ final class CommentFiles implements AutoCloseable {
         workers = store == null ? null : Executors.newFixedThreadPool(3);
     }
 
+    boolean enabled() { return store != null; }
+
     void submit(CommentRecord item) throws IOException, JSONException {
         for (CommentAttachment file : item.files) {
             job.files++;
@@ -80,6 +82,7 @@ final class CommentFiles implements AutoCloseable {
     }
 
     void finish() throws IOException, JSONException {
+        if (!pending.isEmpty()) job.phase = CommentExport.Phase.MEDIA;
         while (!pending.isEmpty()) pending.remove().attach();
     }
 
