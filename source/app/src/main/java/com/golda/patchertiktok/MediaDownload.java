@@ -16,6 +16,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.TimeZone;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /** Background-only streaming into scoped storage; failed attempts remove their pending rows. */
 final class MediaDownload {
@@ -40,21 +42,22 @@ final class MediaDownload {
         if (Build.VERSION.SDK_INT < 29) return false;
         for (String url : item.urls) {
             try {
-                saveUrl(context.getContentResolver(), item, url, info, batch, index, count, now);
+                transfer(context.getContentResolver(), target(item.kind, info, now), item.kind, url, false, () -> false,
+                        extension -> DownloadName.file(Prefs.text(Prefs.DOWNLOAD_NAME), info, item.kind, quality(item),
+                                index, count, batch, extension, now, TimeZone.getDefault()));
                 return true;
             } catch (Exception ignored) { }
         }
         return false;
     }
 
-    private static void saveUrl(ContentResolver resolver, DownloadModels.Item item, String url,
-            DownloadName.Info info, String batch, int index, int total, long now) throws IOException {
-        DownloadFormat.Kind kind = item.kind;
-        HttpURLConnection connection = null;
+    static Uri transfer(ContentResolver resolver, Target target, DownloadFormat.Kind kind, String url,
+            boolean secure, BooleanSupplier stopped, Function<String, String> name) throws IOException {
+        HttpURLConnection connection = open(url, secure, stopped);
         Uri row = null;
         boolean published = false;
         try {
-            connection = open(url);
+            if (stopped.getAsBoolean()) throw new IOException("Download stopped");
             long length = connection.getContentLengthLong();
             long limit = kind == DownloadFormat.Kind.PHOTO ? 64L << 20 : 2L << 30;
             if (length > limit) throw new IOException("Media too large");
@@ -63,6 +66,7 @@ final class MediaDownload {
                 byte[] head = new byte[64];
                 int count = 0;
                 while (count < head.length) {
+                    if (stopped.getAsBoolean()) throw new IOException("Download stopped");
                     int read = input.read(head, count, head.length - count);
                     if (read < 0) break;
                     count += read;
@@ -70,49 +74,39 @@ final class MediaDownload {
                 input.reset();
                 DownloadFormat.Format format = DownloadFormat.detect(kind, head, count);
                 if (format == null) throw new IOException("Unknown media container");
-                String name = DownloadName.file(Prefs.text(Prefs.DOWNLOAD_NAME), info, kind, quality(item), index,
-                        total, batch, format.extension, now, TimeZone.getDefault());
-                row = pending(resolver, target(kind, info, now), name, format.mime);
+                row = pending(resolver, target, name.apply(format.extension), format.mime);
                 if (row == null) throw new IOException("MediaStore insert failed");
                 try (OutputStream output = resolver.openOutputStream(row, "w")) {
                     if (output == null) throw new IOException("MediaStore stream unavailable");
-                    copy(input, output, length, limit);
+                    copy(input, output, length, limit, stopped);
                 }
             }
-            ContentValues publish = new ContentValues();
-            publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            if (resolver.update(row, publish, null, null) != 1) throw new IOException("MediaStore publish failed");
+            publish(resolver, row);
             published = true;
+            return row;
         } finally {
-            if (row != null && !published) {
-                try { resolver.delete(row, null, null); } catch (RuntimeException ignored) { }
-            }
-            if (connection != null) {
-                try { connection.disconnect(); } catch (RuntimeException ignored) { }
-            }
+            if (row != null && !published) delete(resolver, row);
+            try { connection.disconnect(); } catch (RuntimeException ignored) { }
         }
     }
 
     static HttpURLConnection openThumbnail(String address) throws IOException {
-        return open(address, true);
+        return open(address, true, () -> false);
     }
 
-    private static HttpURLConnection open(String address) throws IOException {
-        return open(address, false);
-    }
-
-    private static HttpURLConnection open(String address, boolean thumbnail) throws IOException {
+    private static HttpURLConnection open(String address, boolean secure, BooleanSupplier stopped) throws IOException {
         String current = address;
         for (int hop = 0; hop <= 5; hop++) {
-            if (!DownloadFormat.webUrl(current) || (thumbnail && (!current.regionMatches(true, 0, "https://", 0, 8)
-                    || Thread.currentThread().isInterrupted()))) throw new IOException("Unsupported URL");
+            if (stopped.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new IOException("Download stopped");
+            if (!DownloadFormat.webUrl(current) || secure && !current.regionMatches(true, 0, "https://", 0, 8))
+                throw new IOException("Unsupported URL");
             HttpURLConnection connection = (HttpURLConnection) new URL(current).openConnection();
             boolean accepted = false;
             try {
                 connection.setInstanceFollowRedirects(false);
-                if (thumbnail) connection.setUseCaches(false);
-                connection.setConnectTimeout(thumbnail ? 3200 : 12_000);
-                connection.setReadTimeout(thumbnail ? 4000 : 20_000);
+                if (secure) connection.setUseCaches(false);
+                connection.setConnectTimeout(secure ? 3200 : 12_000);
+                connection.setReadTimeout(secure ? 4000 : 20_000);
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 connection.setRequestProperty("User-Agent", "Mozilla/5.0");
                 int status = connection.getResponseCode();
@@ -132,12 +126,13 @@ final class MediaDownload {
         throw new IOException("Too many redirects");
     }
 
-    private static void copy(InputStream input, OutputStream output, long expected, long limit) throws IOException {
+    private static void copy(InputStream input, OutputStream output, long expected, long limit,
+            BooleanSupplier stopped) throws IOException {
         byte[] buffer = new byte[64 * 1024];
         long total = 0;
         long deadline = SystemClock.elapsedRealtime() + 10 * 60_000;
         for (int read; (read = input.read(buffer)) >= 0;) {
-            if (Thread.currentThread().isInterrupted() || SystemClock.elapsedRealtime() > deadline)
+            if (stopped.getAsBoolean() || Thread.currentThread().isInterrupted() || SystemClock.elapsedRealtime() > deadline)
                 throw new IOException("Download interrupted");
             total += read;
             if (total > limit) throw new IOException("Media too large");
@@ -171,6 +166,16 @@ final class MediaDownload {
         values.put(MediaStore.MediaColumns.RELATIVE_PATH, target.path);
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         return resolver.insert(target.collection, values);
+    }
+
+    static void publish(ContentResolver resolver, Uri row) throws IOException {
+        ContentValues publish = new ContentValues();
+        publish.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        if (resolver.update(row, publish, null, null) != 1) throw new IOException("MediaStore publish failed");
+    }
+
+    static void delete(ContentResolver resolver, Uri row) {
+        try { resolver.delete(row, null, null); } catch (RuntimeException ignored) { }
     }
 
     static String directory(DownloadFormat.Kind kind) {
