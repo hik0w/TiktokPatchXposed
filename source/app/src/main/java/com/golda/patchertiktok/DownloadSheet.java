@@ -23,8 +23,11 @@ import android.view.animation.DecelerateInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import com.golda.patchertiktok.I18n.S;
 
 import java.util.List;
 
@@ -104,6 +107,36 @@ final class DownloadSheet {
             Mode mode, String body) {
         boolean facts = mode == Mode.FACTS;
         boolean textActions = mode == Mode.TEXT;
+        header(heading, subheading, facts, textActions);
+        LinearLayout list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, dp(6), 0, dp(4));
+        if (textActions && body != null) {
+            TextView selection = text(body, 16, palette.textPrimary, false);
+            selection.setSingleLine(false);
+            selection.setTextIsSelectable(true);
+            selection.setTypeface(Fonts.regular(activity));
+            selection.setPadding(dp(20), dp(12), dp(20), dp(16));
+            selection.setLineSpacing(dp(2), 1f);
+            list.addView(selection, new LinearLayout.LayoutParams(-1, -2));
+        }
+        for (int index = 0; index < rows.size(); index++) {
+            int chosen = index;
+            Row item = rows.get(index);
+            View row = facts ? factRow(item) : textActions ? textAction(item) : row(item);
+            row.setOnClickListener(Safe.click("download sheet", view -> {
+                if (closing) return;
+                pick.picked(chosen);
+                close();
+            }));
+            list.addView(row);
+        }
+        content(list, facts);
+        button(facts || textActions ? I18n.get(S.CLOSE_PANEL) : activity.getString(android.R.string.cancel), null);
+        present(dismissed);
+    }
+
+    private void header(String heading, String subheading, boolean facts, boolean textActions) {
         View handle = new View(activity);
         GradientDrawable bar = new GradientDrawable();
         bar.setColor(palette.dark ? 0xFF4A4A4A : 0xFFD6D6D8);
@@ -134,35 +167,14 @@ final class DownloadSheet {
             }
             sheet.addView(sub);
         }
+    }
 
-        LinearLayout list = new LinearLayout(activity);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(0, dp(6), 0, dp(4));
-        if (textActions && body != null) {
-            TextView selection = text(body, 16, palette.textPrimary, false);
-            selection.setSingleLine(false);
-            selection.setTextIsSelectable(true);
-            selection.setTypeface(Fonts.regular(activity));
-            selection.setPadding(dp(20), dp(12), dp(20), dp(16));
-            selection.setLineSpacing(dp(2), 1f);
-            list.addView(selection, new LinearLayout.LayoutParams(-1, -2));
-        }
-        for (int index = 0; index < rows.size(); index++) {
-            int chosen = index;
-            Row item = rows.get(index);
-            View row = facts ? factRow(item) : textActions ? textAction(item) : row(item);
-            row.setOnClickListener(Safe.click("download sheet", view -> {
-                if (closing) return;
-                pick.picked(chosen);
-                close();
-            }));
-            list.addView(row);
-        }
+    private void content(LinearLayout list, boolean facts) {
         ScrollView content = new ScrollView(activity) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int limit = (int) (getResources().getDisplayMetrics().heightPixels * (facts ? 0.65f : 0.55f));
                 if (MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED)
-                    limit = Math.min(limit, Math.max(0, MeasureSpec.getSize(heightSpec) - dp(60)));
+                    limit = Math.min(limit, MeasureSpec.getSize(heightSpec));
                 super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST));
             }
         };
@@ -170,22 +182,74 @@ final class DownloadSheet {
         content.setOverScrollMode(View.OVER_SCROLL_NEVER);
         content.addView(list);
         scroll = content;
-        sheet.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        // Let the list shrink to keep all footer buttons reachable in landscape and at large font sizes.
+        sheet.addView(content, new LinearLayout.LayoutParams(-1, -2, 1f));
+    }
 
-        TextView cancel = text(facts || textActions ? I18n.get(I18n.S.CLOSE_PANEL) : activity.getString(android.R.string.cancel),
-                15, palette.textPrimary, true);
-        cancel.setGravity(Gravity.CENTER);
+    private TextView button(String title, Runnable action) {
+        TextView button = text(title, 15, palette.textPrimary, true);
+        if (action != null) {
+            button.setTextColor(palette.dark ? 0xFFFF708F : 0xFFC31540);
+            button.setSingleLine(false);
+            button.setPadding(dp(12), dp(8), dp(12), dp(8));
+        }
+        button.setGravity(Gravity.CENTER);
         GradientDrawable pill = new GradientDrawable();
         pill.setColor(palette.field);
         pill.setCornerRadius(dp(12));
-        cancel.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), pill, null));
-        cancel.setOnClickListener(Safe.click("download sheet", view -> close()));
-        cancel.setMinimumHeight(dp(48));
-        LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(-1, -2);
-        cancelParams.setMargins(dp(16), dp(4), dp(16), 0);
-        sheet.addView(cancel, cancelParams);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), pill, null));
+        button.setOnClickListener(Safe.click("download sheet", view -> {
+            if (closing) return;
+            if (action != null) action.run();
+            close();
+        }));
+        button.setMinimumHeight(dp(48));
+        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(-1, -2);
+        buttonParams.setMargins(dp(16), dp(4), dp(16), 0);
+        sheet.addView(button, buttonParams);
+        return button;
+    }
 
-        present(dismissed);
+    /** Live counts in the same draggable sheet as video info, with non-interactive rows. */
+    static final class Progress {
+        final Dialog dialog;
+        final TextView comments, replies, total, files, rate, elapsed, status, stop;
+        final ProgressBar gauge;
+
+        Progress(Activity activity, String author, Runnable onStop) {
+            DownloadSheet modal = new DownloadSheet(activity);
+            dialog = modal.dialog;
+            modal.header(I18n.get(S.DL_COMMENTS), author, true, false);
+            LinearLayout list = new LinearLayout(activity);
+            list.setOrientation(LinearLayout.VERTICAL);
+            int pad = modal.dp(20);
+            int gap = modal.dp(8);
+            status = modal.text("", 14, modal.palette.textPrimary, true);
+            status.setGravity(Gravity.CENTER);
+            status.setSingleLine(false);
+            status.setPadding(pad, gap, pad, 0);
+            list.addView(status);
+            gauge = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+            LinearLayout.LayoutParams track = new LinearLayout.LayoutParams(-1, modal.dp(12));
+            track.setMargins(pad, gap, pad, 0);
+            list.addView(gauge, track);
+            comments = modal.stat(list, S.VIDEO_COMMENTS);
+            replies = modal.stat(list, S.DL_REPLIES);
+            total = modal.stat(list, S.DL_TOTAL);
+            files = modal.stat(list, S.DL_FILES);
+            rate = modal.stat(list, S.DL_RATE);
+            elapsed = modal.stat(list, S.DL_ELAPSED);
+            modal.content(list, true);
+            stop = modal.button(I18n.get(S.DL_COMMENTS_STOP), onStop);
+            modal.button(I18n.get(S.DL_MINIMIZE), null);
+            modal.present(null);
+        }
+    }
+
+    private TextView stat(LinearLayout list, S label) {
+        TextView value = text("", 15, palette.textPrimary, true);
+        list.addView(factRow(I18n.get(label), value));
+        return value;
     }
 
     static void showPhotos(Activity activity, PhotoPicker picker) {
@@ -261,24 +325,29 @@ final class DownloadSheet {
 
     /** A plain two-column row for local metadata, without a download action or a coloured tile. */
     private View factRow(Row item) {
+        TextView value = text(item.detail, 15, palette.textPrimary, true);
+        if (item.image != null) {
+            value.setCompoundDrawablesRelativeWithIntrinsicBounds(item.image, null, null, null);
+            value.setCompoundDrawablePadding(dp(6));
+        }
+        View row = factRow(item.title, value);
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null,
+                new ColorDrawable(0xFFFFFFFF)));
+        return row;
+    }
+
+    private View factRow(String title, TextView value) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(48));
         row.setPadding(dp(20), dp(7), dp(20), dp(7));
-        row.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null,
-                new ColorDrawable(0xFFFFFFFF)));
-        TextView name = text(item.title, 15, palette.textSecondary, false);
-        TextView value = text(item.detail, 15, palette.textPrimary, true);
+        TextView name = text(title, 15, palette.textSecondary, false);
         name.setSingleLine(false);
         value.setSingleLine(false);
         name.setTypeface(Fonts.regular(activity));
         value.setTypeface(Fonts.semibold(activity));
         value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        if (item.image != null) {
-            value.setCompoundDrawablesRelativeWithIntrinsicBounds(item.image, null, null, null);
-            value.setCompoundDrawablePadding(dp(6));
-        }
         // Keep a short value against the trailing edge. Let long dates and large type wrap.
         int width = activity.getResources().getDisplayMetrics().widthPixels - dp(40);
         if (activity.getResources().getConfiguration().fontScale > 1.25f || width < dp(280)) {
