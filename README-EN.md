@@ -118,6 +118,20 @@ Features marked 🧪 have limited testing.
 ### Downloads and links
 - **No watermark**, **download any video**, **quality picker** and "Audio only".
 - **Photo posts** — save every photo or select individual ones. Files keep their original order and numbering.
+- 🧪 **Comments and replies** (Android 10+). Enable “Choose quality” for videos or “Save photos from a carousel”
+  for photo posts. Tap Share → Download → Comments and replies. The export appears in shared Downloads at
+  `Download/comments_<video_id>/comments.json`. Android keeps a separate copy for repeated exports.
+  - **JSON only** saves text, authors, dates, likes, reply links and attachment flags in the
+    `tiktok-comment-downloader` format.
+  - **With attachments** also saves photos and stickers in `images/`, voice comments in `audio/` and
+    Live Photo clips in `videos/`. The `images`, `audio_file` and `videos` fields contain relative paths to
+    saved files. Separate videos linked from comments are excluded.
+  - Tap the progress bar above the bottom tabs for counts, speed and elapsed time. The percentage appears
+    when the post and comment list report the same total. “Minimize” keeps the export running.
+    Progress also appears in the notification shade if TikTok notifications are enabled.
+  - Choose “Stop and save” in the panel or the same post’s download menu to keep the items received so far.
+    Stopping before the first item creates no file. Incomplete exports include `partial_reason`
+    and, when applicable, the number of `missing_attachments`.
 - **Stickers and photos from comments**, **stickers from chats**.
 - **Text and links in comments** — press and hold a comment to select text or open a link.
 - **Save stories and highlights** (hold a story) and **profile photos** (hold the enlarged photo).
